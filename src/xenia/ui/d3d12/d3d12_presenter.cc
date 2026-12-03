@@ -52,11 +52,14 @@ namespace {
 
 // The FSR3 path can decline to run for a number of legitimate reasons (window
 // not large enough, letterboxing, missing runtime). Logging each of them every
-// frame would flood the log, so each distinct reason is reported once.
+// frame would flood the log, so each distinct reason is reported once - and the
+// most recent one is also published so the GPU menu can explain itself instead
+// of showing an unhelpful "waiting for the first frame".
 void Fsr3LogRefusalOnce(const std::string& reason) {
   static std::mutex mutex;
   static std::set<std::string> logged;
   std::lock_guard<std::mutex> lock(mutex);
+  SetFsr3LastRefusal(reason);
   if (!logged.insert(reason).second) {
     return;
   }
@@ -1189,26 +1192,6 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
                                        : PaintResult::kNotPresented;
   }
 }
-
-namespace {
-
-// The FSR3 path can decline to run for a number of legitimate reasons (window
-// not large enough, letterboxing, missing runtime). Logging each of them every
-// frame would flood the log, so each distinct reason is reported once - and the
-// most recent one is also published so the GPU menu can show it instead of the
-// unhelpful "waiting for the first frame".
-void Fsr3LogRefusalOnce(const std::string& reason) {
-  static std::mutex mutex;
-  static std::set<std::string> logged;
-  std::lock_guard<std::mutex> lock(mutex);
-  SetFsr3LastRefusal(reason);
-  if (!logged.insert(reason).second) {
-    return;
-  }
-  XELOGI("FSR3: not used - {}", reason);
-}
-
-}  // namespace
 
 bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
     ID3D12GraphicsCommandList* command_list, ID3D12Device* device,
