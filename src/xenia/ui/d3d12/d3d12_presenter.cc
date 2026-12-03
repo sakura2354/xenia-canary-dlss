@@ -541,13 +541,19 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
     // the intermediate effect loop is bypassed entirely. The mode itself is
     // toggled from the GPU menu (see SetFsr3GuestOutputEnabled).
     bool fsr3_handled = false;
-    if (IsFsr3GuestOutputEnabled() && fsr3_probed_ &&
-        fsr3_.is_runtime_loaded()) {
-      fsr3_handled = TryPaintGuestOutputWithFsr3(
-          command_list, device, guest_output_resource.Get(),
-          guest_output_properties, guest_output_flow.output_x,
-          guest_output_flow.output_y, back_buffer, back_buffer_rtv,
-          back_buffer_acquired, back_buffer_bound);
+    if (IsFsr3GuestOutputEnabled()) {
+      if (!fsr3_probed_) {
+        Fsr3LogRefusalOnce("presenter was never probed for the runtime");
+      } else if (!fsr3_.is_runtime_loaded()) {
+        Fsr3LogRefusalOnce(
+            "the AMD FidelityFX runtime DLLs are not next to xenia_canary.exe");
+      } else {
+        fsr3_handled = TryPaintGuestOutputWithFsr3(
+            command_list, device, guest_output_resource.Get(),
+            guest_output_properties, guest_output_flow.output_x,
+            guest_output_flow.output_y, back_buffer, back_buffer_rtv,
+            back_buffer_acquired, back_buffer_bound);
+      }
     }
     if (fsr3_handled) {
       guest_output_flow.effect_count = 0;
