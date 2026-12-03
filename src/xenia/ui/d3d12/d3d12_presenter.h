@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "xenia/base/math.h"
+#include "xenia/ui/d3d12/d3d12_fsr3.h"
 #include "xenia/ui/d3d12/d3d12_gpu_completion_timeline.h"
 #include "xenia/ui/d3d12/d3d12_provider.h"
 #include "xenia/ui/presenter.h"
@@ -294,6 +295,14 @@ class D3D12Presenter final : public Presenter {
   bool InitializeSurfaceIndependent();
 
   const D3D12Provider& provider_;
+
+  // AMD FidelityFX (FSR3) runtime state. The runtime is optional: when its
+  // DLLs are absent, this stays unavailable and presentation behaves exactly
+  // as before.
+  D3D12Fsr3 fsr3_;
+  // Whether FSR3 was already probed for this presenter instance, so the
+  // possibly noisy "not found" message is only logged once.
+  bool fsr3_probed_ = false;
 
   // Whether DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING is supported by DXGI (depends in
   // particular on the Windows 10 version and hardware support), primarily for

@@ -29,6 +29,16 @@ DEFINE_bool(
     "cases.",
     "D3D12");
 
+DEFINE_bool(
+    d3d12_fsr3, false,
+    "Load the AMD FidelityFX (FSR3) runtime if it is present next to the "
+    "executable.\n"
+    "The runtime DLLs are not bundled with Xenia. This only enables runtime "
+    "detection and logging; upscaling also requires depth and motion vector "
+    "inputs that the guest output stage does not currently provide, so "
+    "presentation is unaffected.",
+    "D3D12");
+
 namespace xe {
 namespace ui {
 namespace d3d12 {
@@ -1152,6 +1162,14 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
   }
 
   ID3D12Device* device = provider_.GetDevice();
+
+  // Probe the optional AMD FidelityFX (FSR3) runtime once. Failure is not an
+  // error - the emulator simply presents the guest output with its own effects.
+  if (cvars::d3d12_fsr3 && fsr3_.LoadRuntime()) {
+    fsr3_.LogAvailableVersions();
+    XELOGI("D3D12Presenter: {}", fsr3_.GetStatusText());
+  }
+  fsr3_probed_ = true;
 
   // Initialize static guest output painting objects.
 
