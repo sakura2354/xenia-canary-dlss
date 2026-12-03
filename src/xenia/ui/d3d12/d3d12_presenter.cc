@@ -9,6 +9,7 @@
 
 #include "xenia/ui/d3d12/d3d12_presenter.h"
 
+#include <algorithm>
 #include <climits>
 #include <cstdint>
 #include <memory>
