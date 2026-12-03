@@ -12,7 +12,12 @@
 #include <climits>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <set>
+#include <string>
 #include <utility>
+
+#include "third_party/fmt/include/fmt/format.h"
 
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
@@ -1162,6 +1167,23 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
   }
 }
 
+namespace {
+
+// The FSR3 path can decline to run for a number of legitimate reasons (window
+// not large enough, letterboxing, missing runtime). Logging each of them every
+// frame would flood the log, so each distinct reason is reported once.
+void Fsr3LogRefusalOnce(const std::string& reason) {
+  static std::mutex mutex;
+  static std::set<std::string> logged;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!logged.insert(reason).second) {
+    return;
+  }
+  XELOGI("FSR3: not used - {}", reason);
+}
+
+}  // namespace
+
 bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
     ID3D12GraphicsCommandList* command_list, ID3D12Device* device,
     ID3D12Resource* guest_output, const GuestOutputProperties& properties,
@@ -1172,20 +1194,29 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
   // the guest output is at the guest's render resolution.
   const uint32_t render_width = properties.frontbuffer_width;
   const uint32_t render_height = properties.frontbuffer_height;
+  const uint32_t upscale_width = paint_context_.swap_chain_width;
+  const uint32_t upscale_height = paint_context_.swap_chain_height;
   if (!render_width || !render_height) {
+    Fsr3LogRefusalOnce("guest output has no size yet");
     return false;
   }
   // Only upscale when the window is actually larger than the guest image -
   // otherwise there is nothing for the upscaler to do.
-  const uint32_t upscale_width = paint_context_.swap_chain_width;
-  const uint32_t upscale_height = paint_context_.swap_chain_height;
   if (upscale_width < render_width || upscale_height < render_height) {
+    Fsr3LogRefusalOnce(fmt::format(
+        "window {}x{} is not larger than the guest image {}x{} - maximise the "
+        "window or play in fullscreen",
+        upscale_width, upscale_height, render_width, render_height));
     return false;
   }
   // Letterboxed presentation (aspect correction) isn't handled by this path -
   // it upscales the whole guest image to the whole surface. Fall back to the
   // regular effect chain so the image keeps its aspect ratio.
   if (output_x != 0 || output_y != 0) {
+    Fsr3LogRefusalOnce(fmt::format(
+        "letterboxed presentation (offset {}x{}) - the FSR3 path only handles "
+        "a full-surface image",
+        output_x, output_y));
     return false;
   }
 
