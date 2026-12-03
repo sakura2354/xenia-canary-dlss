@@ -13,8 +13,8 @@
 
 // The AMD FidelityFX API declarations.
 #include "ffx_api.h"
-#include "ffx_upscale.h"
 #include "ffx_framegeneration.h"
+#include "ffx_upscale.h"
 
 namespace xe {
 namespace ui {
@@ -24,20 +24,20 @@ namespace {
 
 // The loader DLL re-exports everything the effects need; the upscaler and
 // frame generation DLLs are loaded by it on demand.
-constexpr const wchar_t* kLoaderLibraryName =
-    L"amd_fidelityfx_loader_dx12.dll";
+constexpr const wchar_t* kLoaderLibraryName = L"amd_fidelityfx_loader_dx12.dll";
 
 constexpr const char* kLoaderDllName = "amd_fidelityfx_loader_dx12.dll";
 
-typedef ffxReturnCode_t (*PfnFfxCreateContext)(
-    ffxContext*, ffxCreateContextDescHeader*, const ffxAllocationCallbacks*);
-typedef ffxReturnCode_t (*PfnFfxDestroyContext)(
-    ffxContext*, const ffxAllocationCallbacks*);
-typedef ffxReturnCode_t (*PfnFfxConfigure)(
-    ffxContext*, const ffxConfigureDescHeader*);
+typedef ffxReturnCode_t (*PfnFfxCreateContext)(ffxContext*,
+                                               ffxCreateContextDescHeader*,
+                                               const ffxAllocationCallbacks*);
+typedef ffxReturnCode_t (*PfnFfxDestroyContext)(ffxContext*,
+                                                const ffxAllocationCallbacks*);
+typedef ffxReturnCode_t (*PfnFfxConfigure)(ffxContext*,
+                                           const ffxConfigureDescHeader*);
 typedef ffxReturnCode_t (*PfnFfxQuery)(ffxContext*, ffxQueryDescHeader*);
-typedef ffxReturnCode_t (*PfnFfxDispatch)(
-    ffxContext*, const ffxDispatchDescHeader*);
+typedef ffxReturnCode_t (*PfnFfxDispatch)(ffxContext*,
+                                          const ffxDispatchDescHeader*);
 
 }  // namespace
 
@@ -60,7 +60,8 @@ bool D3D12Fsr3::ResolveEntryPoints() {
       reinterpret_cast<void*>(GetProcAddress(module_, "ffxDestroyContext"));
   functions_.configure =
       reinterpret_cast<void*>(GetProcAddress(module_, "ffxConfigure"));
-  functions_.query = reinterpret_cast<void*>(GetProcAddress(module_, "ffxQuery"));
+  functions_.query =
+      reinterpret_cast<void*>(GetProcAddress(module_, "ffxQuery"));
   functions_.dispatch =
       reinterpret_cast<void*>(GetProcAddress(module_, "ffxDispatch"));
   return functions_.create_context && functions_.destroy_context &&
@@ -87,9 +88,8 @@ bool D3D12Fsr3::LoadRuntime() {
   }
 
   if (!ResolveEntryPoints()) {
-    XELOGE(
-        "FSR3: {} loaded but the ffx* entry points could not be resolved",
-        kLoaderDllName);
+    XELOGE("FSR3: {} loaded but the ffx* entry points could not be resolved",
+           kLoaderDllName);
     FreeLibrary(module_);
     module_ = nullptr;
     availability_ = Availability::kUnavailable;
@@ -129,9 +129,7 @@ bool D3D12Fsr3::IsUpscalingSupported() {
   return module_ != nullptr;
 }
 
-bool D3D12Fsr3::IsFrameGenerationSupported() {
-  return module_ != nullptr;
-}
+bool D3D12Fsr3::IsFrameGenerationSupported() { return module_ != nullptr; }
 
 void D3D12Fsr3::LogAvailableVersions() {
   if (module_ == nullptr) {
