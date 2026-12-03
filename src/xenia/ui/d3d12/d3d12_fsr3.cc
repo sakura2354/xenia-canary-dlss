@@ -13,9 +13,9 @@
 
 // The AMD FidelityFX API declarations.
 #include "ffx_api.h"
-#include "ffx_api_dx12.h"
 #include "ffx_framegeneration.h"
 #include "ffx_upscale.h"
+#include "dx12/ffx_api_dx12.h"
 
 namespace xe {
 namespace ui {
