@@ -532,6 +532,20 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
         paint_context_.swap_chain_height, D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION,
         D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION, guest_output_paint_config);
 
+    // FSR3 takes over the whole guest-output scaling chain when it's active:
+    // the intermediate effect loop is bypassed entirely.
+    bool fsr3_handled = false;
+    if (cvars::d3d12_fsr3 && fsr3_probed_ && fsr3_.is_runtime_loaded()) {
+      fsr3_handled = TryPaintGuestOutputWithFsr3(
+          command_list, device, guest_output_resource.Get(),
+          guest_output_properties, guest_output_flow.output_x,
+          guest_output_flow.output_y, back_buffer, back_buffer_rtv,
+          back_buffer_acquired, back_buffer_bound);
+    }
+    if (fsr3_handled) {
+      guest_output_flow.effect_count = 0;
+    }
+
     // Check if all guest output paint effects are supported by the
     // implementation.
     if (guest_output_flow.effect_count) {
@@ -1144,6 +1158,192 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
       return SUCCEEDED(present_result) ? PaintResult::kPresented
                                        : PaintResult::kNotPresented;
   }
+}
+
+bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
+    ID3D12GraphicsCommandList* command_list, ID3D12Device* device,
+    ID3D12Resource* guest_output, const GuestOutputProperties& properties,
+    int32_t output_x, int32_t output_y, ID3D12Resource* back_buffer,
+    D3D12_CPU_DESCRIPTOR_HANDLE back_buffer_rtv, bool& back_buffer_acquired,
+    bool& back_buffer_bound) {
+  // The swap chain (and therefore the destination rect) is in window pixels;
+  // the guest output is at the guest's render resolution.
+  const uint32_t render_width = properties.frontbuffer_width;
+  const uint32_t render_height = properties.frontbuffer_height;
+  if (!render_width || !render_height) {
+    return false;
+  }
+  // Only upscale when the window is actually larger than the guest image -
+  // otherwise there is nothing for the upscaler to do.
+  const uint32_t upscale_width = paint_context_.swap_chain_width;
+  const uint32_t upscale_height = paint_context_.swap_chain_height;
+  if (upscale_width < render_width || upscale_height < render_height) {
+    return false;
+  }
+  // Letterboxed presentation (aspect correction) isn't handled by this path -
+  // it upscales the whole guest image to the whole surface. Fall back to the
+  // regular effect chain so the image keeps its aspect ratio.
+  if (output_x != 0 || output_y != 0) {
+    return false;
+  }
+
+  if (!fsr3_.is_upscaling_ready()) {
+    // Creating the context is comparatively cheap and only happens once per
+    // size, so it is done lazily here where the real sizes are known.
+    if (!fsr3_.InitializeUpscaling(device, render_width, render_height,
+                                   upscale_width, upscale_height)) {
+      return false;
+    }
+  }
+
+  // Destination texture (UAV-capable; swap chain buffers can't be UAVs).
+  if (!paint_context_.fsr3_output_texture ||
+      paint_context_.fsr3_output_width != upscale_width ||
+      paint_context_.fsr3_output_height != upscale_height) {
+    paint_context_.paint_completion_timeline->AwaitAllSubmissions();
+    paint_context_.fsr3_output_texture.Reset();
+
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = upscale_width;
+    desc.Height = upscale_height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = kSwapChainFormat;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if (FAILED(device->CreateCommittedResource(
+            &util::kHeapPropertiesDefault, provider_.GetHeapFlagCreateNotZeroed(),
+            &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+            IID_PPV_ARGS(&paint_context_.fsr3_output_texture)))) {
+      XELOGE("D3D12Presenter: Failed to create the FSR3 output texture");
+      return false;
+    }
+    paint_context_.fsr3_output_width = upscale_width;
+    paint_context_.fsr3_output_height = upscale_height;
+    // The new texture has no valid history.
+    fsr3_.SetResetPending();
+  }
+  ID3D12Resource* fsr3_output = paint_context_.fsr3_output_texture.Get();
+
+  // Guest output -> shader-readable, FSR3 output -> UAV.
+  {
+    D3D12_RESOURCE_BARRIER barriers[2] = {};
+    barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[0].Transition.pResource = guest_output;
+    barriers[0].Transition.Subresource =
+        D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[1].Transition.pResource = fsr3_output;
+    barriers[1].Transition.Subresource =
+        D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barriers[1].Transition.StateBefore =
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    command_list->ResourceBarrier(2, barriers);
+  }
+
+  // Jitter: FSR3 accumulates history at sub-pixel offsets. A simple Halton
+  // sequence is enough here since there is no per-object motion to cancel
+  // against.
+  static constexpr int kPhaseCount = 8;
+  uint32_t phase = uint32_t(paint_context_.fsr3_output_width +
+                            paint_context_.fsr3_output_height) +
+                   uint32_t(paint_context_.paint_completion_timeline
+                                ->GetUpcomingSubmission() %
+                            kPhaseCount);
+  phase %= kPhaseCount;
+  auto halton = [](uint32_t index, uint32_t base) {
+    float f = 1.0f;
+    float result = 0.0f;
+    uint32_t i = index;
+    while (i > 0) {
+      f /= float(base);
+      result += f * float(i % base);
+      i /= base;
+    }
+    return result;
+  };
+  const float jitter_x = (halton(phase + 1, 2) - 0.5f);
+  const float jitter_y = (halton(phase + 1, 3) - 0.5f);
+
+  bool dispatched = fsr3_.DispatchUpscale(
+      command_list, guest_output, nullptr, nullptr, fsr3_output, render_width,
+      render_height, upscale_width, upscale_height, jitter_x, jitter_y,
+      1000.0f / 60.0f, false);
+
+  // Restore states regardless of the dispatch result so the effect loop and
+  // the copy below see what they expect.
+  {
+    D3D12_RESOURCE_BARRIER barriers[2] = {};
+    barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[0].Transition.pResource = guest_output;
+    barriers[0].Transition.Subresource =
+        D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barriers[0].Transition.StateBefore =
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[1].Transition.pResource = fsr3_output;
+    barriers[1].Transition.Subresource =
+        D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    command_list->ResourceBarrier(2, barriers);
+  }
+  if (!dispatched) {
+    return false;
+  }
+
+  // Copy the upscaled image into the swap chain back buffer.
+  // The back buffer may already be in COPY_DEST (transitioned here) or in RTV
+  // state (if an earlier effect drew to it) - in the latter case it is
+  // transitioned to COPY_DEST first.
+  if (!back_buffer_acquired) {
+    D3D12_RESOURCE_BARRIER barrier_present_to_copy_dest = {};
+    barrier_present_to_copy_dest.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier_present_to_copy_dest.Transition.pResource = back_buffer;
+    barrier_present_to_copy_dest.Transition.Subresource =
+        D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier_present_to_copy_dest.Transition.StateBefore =
+        D3D12_RESOURCE_STATE_PRESENT;
+    barrier_present_to_copy_dest.Transition.StateAfter =
+        D3D12_RESOURCE_STATE_COPY_DEST;
+    command_list->ResourceBarrier(1, &barrier_present_to_copy_dest);
+    back_buffer_acquired = true;
+  } else if (back_buffer_bound) {
+    D3D12_RESOURCE_BARRIER barrier_rtv_to_copy_dest = {};
+    barrier_rtv_to_copy_dest.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier_rtv_to_copy_dest.Transition.pResource = back_buffer;
+    barrier_rtv_to_copy_dest.Transition.Subresource =
+        D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier_rtv_to_copy_dest.Transition.StateBefore =
+        D3D12_RESOURCE_STATE_RENDER_TARGET;
+    barrier_rtv_to_copy_dest.Transition.StateAfter =
+        D3D12_RESOURCE_STATE_COPY_DEST;
+    command_list->ResourceBarrier(1, &barrier_rtv_to_copy_dest);
+  }
+  command_list->CopyResource(back_buffer, fsr3_output);
+  // The rest of PaintAndPresentImpl expects the back buffer to be in RTV state
+  // when it draws the cursor / UI overlays, and transitions it to PRESENT at
+  // the end.
+  {
+    D3D12_RESOURCE_BARRIER barrier_copy_dest_to_rtv = {};
+    barrier_copy_dest_to_rtv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier_copy_dest_to_rtv.Transition.pResource = back_buffer;
+    barrier_copy_dest_to_rtv.Transition.Subresource =
+        D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier_copy_dest_to_rtv.Transition.StateBefore =
+        D3D12_RESOURCE_STATE_COPY_DEST;
+    barrier_copy_dest_to_rtv.Transition.StateAfter =
+        D3D12_RESOURCE_STATE_RENDER_TARGET;
+    command_list->ResourceBarrier(1, &barrier_copy_dest_to_rtv);
+  }
+  back_buffer_bound = true;
+  return true;
 }
 
 bool D3D12Presenter::InitializeSurfaceIndependent() {

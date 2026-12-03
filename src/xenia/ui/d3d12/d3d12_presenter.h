@@ -284,6 +284,13 @@ class D3D12Presenter final : public Presenter {
     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kSwapChainBufferCount>
         swap_chain_buffers;
+
+    // FSR3 upscaling destination. The swap chain buffers are B8G8R8A8_UNORM and
+    // can't be UAVs, so the upscale writes here and the result is then copied
+    // to the back buffer.
+    Microsoft::WRL::ComPtr<ID3D12Resource> fsr3_output_texture;
+    uint32_t fsr3_output_width = 0;
+    uint32_t fsr3_output_height = 0;
   };
 
   explicit D3D12Presenter(HostGpuLossCallback host_gpu_loss_callback,
@@ -293,6 +300,24 @@ class D3D12Presenter final : public Presenter {
   bool dxgi_supports_tearing() const { return dxgi_supports_tearing_; }
 
   bool InitializeSurfaceIndependent();
+
+  // Presents the guest output through FSR3 upscaling, writing the result into
+  // the back buffer. Returns true when the frame was fully handled and the
+  // regular guest output effect chain must be skipped.
+  //
+  // The guest output is already at the guest's (low) render resolution while
+  // the swap chain is at the window resolution, so FSR3 upscales between the
+  // two. No depth or motion vector data reaches this stage, so the runtime is
+  // fed its neutral stand-ins - see D3D12Fsr3::DispatchUpscale.
+  bool TryPaintGuestOutputWithFsr3(ID3D12GraphicsCommandList* command_list,
+                                   ID3D12Device* device,
+                                   ID3D12Resource* guest_output,
+                                   const GuestOutputProperties& properties,
+                                   int32_t output_x, int32_t output_y,
+                                   ID3D12Resource* back_buffer,
+                                   D3D12_CPU_DESCRIPTOR_HANDLE back_buffer_rtv,
+                                   bool& back_buffer_acquired,
+                                   bool& back_buffer_bound);
 
   const D3D12Provider& provider_;
 
