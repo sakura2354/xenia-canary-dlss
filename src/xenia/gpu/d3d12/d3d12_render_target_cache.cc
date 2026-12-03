@@ -1801,11 +1801,16 @@ void* D3D12RenderTargetCache::GetLastUpdateHostDepthHandle(
   }
   // Only host render targets hold a real depth texture; the pixel shader
   // interlock path computes depth in shader, and there is nothing to hand out.
-  if (GetPath() != Path::kHostRenderTargets ||
-      !are_accumulated_render_targets_valid_) {
+  if (GetPath() != Path::kHostRenderTargets) {
     return nullptr;
   }
-  const RenderTarget* render_target = last_update_accumulated_render_targets_[0];
+  // last_update_accumulated_render_targets() is only valid on the host render
+  // target path, which is checked above.
+  RenderTarget* const* accumulated = last_update_accumulated_render_targets();
+  if (accumulated == nullptr) {
+    return nullptr;
+  }
+  const RenderTarget* render_target = accumulated[0];
   if (render_target == nullptr) {
     return nullptr;
   }
