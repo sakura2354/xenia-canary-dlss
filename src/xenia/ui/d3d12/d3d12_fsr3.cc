@@ -13,6 +13,7 @@
 
 // The AMD FidelityFX API declarations.
 #include "ffx_api.h"
+#include "ffx_api_dx12.h"
 #include "ffx_framegeneration.h"
 #include "ffx_upscale.h"
 
@@ -130,6 +131,151 @@ bool D3D12Fsr3::IsUpscalingSupported() {
 }
 
 bool D3D12Fsr3::IsFrameGenerationSupported() { return module_ != nullptr; }
+
+bool D3D12Fsr3::InitializeUpscaling(ID3D12Device* device,
+                                    uint32_t max_render_width,
+                                    uint32_t max_render_height,
+                                    uint32_t max_upscale_width,
+                                    uint32_t max_upscale_height) {
+  if (module_ == nullptr || device == nullptr) {
+    return false;
+  }
+  if (upscale_context_ != nullptr && upscale_max_render_width_ >= max_render_width &&
+      upscale_max_render_height_ >= max_render_height &&
+      upscale_max_upscale_width_ >= max_upscale_width &&
+      upscale_max_upscale_height_ >= max_upscale_height) {
+    return true;
+  }
+  ShutdownUpscaling();
+
+  auto pfn_create = reinterpret_cast<PfnFfxCreateContext>(functions_.create_context);
+  if (pfn_create == nullptr) {
+    return false;
+  }
+
+  ffxCreateBackendDX12Desc backend_desc = {};
+  backend_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+  backend_desc.device = device;
+
+  ffxCreateContextDescUpscale upscale_desc = {};
+  upscale_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+  upscale_desc.header.pNext = &backend_desc.header;
+  // Linear-space blending is done by Xenia before the guest output, so the
+  // colour reaching this stage is already perceptual; depth is 0...1 forward.
+  upscale_desc.flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+  upscale_desc.maxRenderSize.width = max_render_width;
+  upscale_desc.maxRenderSize.height = max_render_height;
+  upscale_desc.maxUpscaleSize.width = max_upscale_width;
+  upscale_desc.maxUpscaleSize.height = max_upscale_height;
+  upscale_desc.fpMessage = nullptr;
+
+  ffxContext context = nullptr;
+  ffxReturnCode_t result = pfn_create(&context, &upscale_desc.header, nullptr);
+  if (result != FFX_API_RETURN_OK || context == nullptr) {
+    XELOGE("FSR3: Failed to create the upscaling context (code {})",
+           uint32_t(result));
+    return false;
+  }
+
+  upscale_context_ = context;
+  upscale_max_render_width_ = max_render_width;
+  upscale_max_render_height_ = max_render_height;
+  upscale_max_upscale_width_ = max_upscale_width;
+  upscale_max_upscale_height_ = max_upscale_height;
+  upscale_reset_pending_ = true;
+  upscale_dispatch_failed_ = false;
+  availability_ = Availability::kUpscalingAvailable;
+  XELOGI("FSR3: Upscaling context created ({})", GetStatusText());
+  return true;
+}
+
+void D3D12Fsr3::ShutdownUpscaling() {
+  if (upscale_context_ == nullptr) {
+    return;
+  }
+  auto pfn_destroy =
+      reinterpret_cast<PfnFfxDestroyContext>(functions_.destroy_context);
+  if (pfn_destroy != nullptr) {
+    pfn_destroy(&upscale_context_, nullptr);
+  }
+  upscale_context_ = nullptr;
+  if (availability_ == Availability::kUpscalingAvailable) {
+    availability_ = Availability::kScaffoldOnly;
+  }
+}
+
+bool D3D12Fsr3::DispatchUpscale(
+    ID3D12GraphicsCommandList* command_list, ID3D12Resource* color,
+    ID3D12Resource* depth, ID3D12Resource* motion_vectors,
+    ID3D12Resource* output, uint32_t render_width, uint32_t render_height,
+    uint32_t upscale_width, uint32_t upscale_height, float jitter_x,
+    float jitter_y, float frame_time_ms, float camera_near, float camera_far,
+    float camera_fov_y, bool reset) {
+  if (upscale_context_ == nullptr || command_list == nullptr ||
+      color == nullptr || depth == nullptr || output == nullptr) {
+    return false;
+  }
+  auto pfn_dispatch =
+      reinterpret_cast<PfnFfxDispatch>(functions_.dispatch);
+  if (pfn_dispatch == nullptr) {
+    return false;
+  }
+
+  // FfxApiResource carries the resource pointer plus its description; the
+  // helper fills the format/usage from the D3D12 resource itself.
+  FfxApiResource color_resource = ffxApiGetResourceDX12(
+      color, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+  FfxApiResource depth_resource = ffxApiGetResourceDX12(
+      depth, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+  FfxApiResource output_resource = ffxApiGetResourceDX12(
+      output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+  FfxApiResource motion_resource = {};
+  if (motion_vectors != nullptr) {
+    motion_resource = ffxApiGetResourceDX12(
+        motion_vectors, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+  }
+
+  ffxDispatchDescUpscale dispatch_desc = {};
+  dispatch_desc.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+  dispatch_desc.commandList = command_list;
+  dispatch_desc.color = color_resource;
+  dispatch_desc.depth = depth_resource;
+  dispatch_desc.motionVectors = motion_resource;
+  dispatch_desc.exposure = {};
+  dispatch_desc.reactive = {};
+  dispatch_desc.transparencyAndComposition = {};
+  dispatch_desc.output = output_resource;
+  dispatch_desc.jitterOffset.x = jitter_x;
+  dispatch_desc.jitterOffset.y = jitter_y;
+  // Motion vectors are supplied in normalised UV space.
+  dispatch_desc.motionVectorScale.x = float(render_width);
+  dispatch_desc.motionVectorScale.y = float(render_height);
+  dispatch_desc.renderSize.width = render_width;
+  dispatch_desc.renderSize.height = render_height;
+  dispatch_desc.upscaleSize.width = upscale_width;
+  dispatch_desc.upscaleSize.height = upscale_height;
+  dispatch_desc.enableSharpening = true;
+  dispatch_desc.sharpness = 0.2f;
+  dispatch_desc.frameTimeDelta = frame_time_ms;
+  dispatch_desc.preExposure = 1.0f;
+  dispatch_desc.reset = reset || upscale_reset_pending_;
+  dispatch_desc.cameraNear = camera_near;
+  dispatch_desc.cameraFar = camera_far;
+  dispatch_desc.cameraFovAngleVertical = camera_fov_y;
+  dispatch_desc.viewSpaceToMetersFactor = 1.0f;
+  dispatch_desc.flags = 0;
+
+  ffxReturnCode_t result = pfn_dispatch(&upscale_context_, &dispatch_desc.header);
+  if (result != FFX_API_RETURN_OK) {
+    if (!upscale_dispatch_failed_) {
+      XELOGE("FSR3: Upscale dispatch failed (code {}), disabling", uint32_t(result));
+      upscale_dispatch_failed_ = true;
+    }
+    return false;
+  }
+  upscale_reset_pending_ = false;
+  return true;
+}
 
 void D3D12Fsr3::LogAvailableVersions() {
   if (module_ == nullptr) {

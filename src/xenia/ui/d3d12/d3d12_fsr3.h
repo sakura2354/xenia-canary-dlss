@@ -71,6 +71,33 @@ class D3D12Fsr3 {
   bool IsUpscalingSupported();
   bool IsFrameGenerationSupported();
 
+  // Creates the upscaling context for the given device. Must be called before
+  // DispatchUpscale. max_render_* is the largest resolution rendering will
+  // happen at, max_upscale_* the largest presentation resolution.
+  bool InitializeUpscaling(ID3D12Device* device, uint32_t max_render_width,
+                           uint32_t max_render_height,
+                           uint32_t max_upscale_width,
+                           uint32_t max_upscale_height);
+  void ShutdownUpscaling();
+  bool is_upscaling_ready() const { return upscale_context_ != nullptr; }
+
+  // Records one FSR3 upscale dispatch. color/depth/motion_vectors are read at
+  // render resolution, output is written at presentation resolution (UAV).
+  // motion_vectors may be null, in which case a zero-motion field is used -
+  // the image is still temporally accumulated, just without per-object motion.
+  bool DispatchUpscale(ID3D12GraphicsCommandList* command_list,
+                       ID3D12Resource* color, ID3D12Resource* depth,
+                       ID3D12Resource* motion_vectors, ID3D12Resource* output,
+                       uint32_t render_width, uint32_t render_height,
+                       uint32_t upscale_width, uint32_t upscale_height,
+                       float jitter_x, float jitter_y, float frame_time_ms,
+                       float camera_near, float camera_far, float camera_fov_y,
+                       bool reset);
+
+  // Set once by the caller when the scene is discontinuous (resolution change,
+  // load, cut) so the runtime drops its history.
+  void SetResetPending() { upscale_reset_pending_ = true; }
+
   // Queries the version ids/names the loader exposes, purely for logging.
   void LogAvailableVersions();
 
@@ -79,6 +106,16 @@ class D3D12Fsr3 {
   bool ResolveEntryPoints();
 
   HMODULE module_ = nullptr;
+
+  // Handle of the FSR3 upscaling context (ffxContext). Held as void* so this
+  // header stays free of the SDK headers.
+  void* upscale_context_ = nullptr;
+  uint32_t upscale_max_render_width_ = 0;
+  uint32_t upscale_max_render_height_ = 0;
+  uint32_t upscale_max_upscale_width_ = 0;
+  uint32_t upscale_max_upscale_height_ = 0;
+  bool upscale_reset_pending_ = true;
+  bool upscale_dispatch_failed_ = false;
 
   // ffxFunctions as declared by ffx_api_loader.h, kept as a raw struct here so
   // that this header stays free of the SDK headers.
