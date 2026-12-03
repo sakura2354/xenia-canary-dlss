@@ -178,6 +178,7 @@ bool D3D12Fsr3::InitializeUpscaling(ID3D12Device* device,
   }
 
   upscale_context_ = context;
+  device_ = device;
   upscale_max_render_width_ = max_render_width;
   upscale_max_render_height_ = max_render_height;
   upscale_max_upscale_width_ = max_upscale_width;
@@ -187,6 +188,115 @@ bool D3D12Fsr3::InitializeUpscaling(ID3D12Device* device,
   availability_ = Availability::kUpscalingAvailable;
   XELOGI("FSR3: Upscaling context created ({})", GetStatusText());
   return true;
+}
+
+void D3D12Fsr3::ResetAuxiliaryTextures() {
+  dummy_depth_.Reset();
+  dummy_depth_width_ = 0;
+  dummy_depth_height_ = 0;
+  dummy_motion_vectors_.Reset();
+  dummy_motion_vectors_width_ = 0;
+  dummy_motion_vectors_height_ = 0;
+}
+
+ID3D12Resource* D3D12Fsr3::GetDummyDepth(
+    ID3D12GraphicsCommandList* command_list, uint32_t width, uint32_t height) {
+  // Stand-in depth for when the caller has none. The runtime only samples it
+  // for disocclusion heuristics, so a cleared R32_FLOAT texture is enough.
+  if (dummy_depth_ && dummy_depth_width_ >= width &&
+      dummy_depth_height_ >= height) {
+    return dummy_depth_.Get();
+  }
+  dummy_depth_.Reset();
+
+  D3D12_RESOURCE_DESC desc = {};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  desc.Width = width;
+  desc.Height = height;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = 1;
+  desc.Format = DXGI_FORMAT_R32_FLOAT;
+  desc.SampleDesc.Count = 1;
+  desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+  desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+
+  D3D12_HEAP_PROPERTIES heap = {};
+  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+  heap.CreationNodeMask = 1;
+  heap.VisibleNodeMask = 1;
+
+  D3D12_CLEAR_VALUE clear = {};
+  clear.Format = DXGI_FORMAT_R32_FLOAT;
+  clear.DepthStencil.Depth = 1.0f;
+
+  if (FAILED(device_->CreateCommittedResource(
+          &heap, D3D12_HEAP_FLAG_NONE, &desc,
+          D3D12_RESOURCE_STATE_COMMON, &clear,
+          IID_PPV_ARGS(&dummy_depth_)))) {
+    XELOGE("FSR3: Failed to create the stand-in depth texture");
+    return nullptr;
+  }
+  dummy_depth_width_ = width;
+  dummy_depth_height_ = height;
+
+  if (command_list != nullptr) {
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = dummy_depth_.Get();
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMPUTE_READ;
+    command_list->ResourceBarrier(1, &barrier);
+  }
+  return dummy_depth_.Get();
+}
+
+ID3D12Resource* D3D12Fsr3::GetDummyMotionVectors(
+    ID3D12GraphicsCommandList* command_list, uint32_t width, uint32_t height) {
+  // Zero motion: the temporal pass still accumulates jittered history, which
+  // is what an upscaler without motion vectors can legitimately do.
+  if (dummy_motion_vectors_ && dummy_motion_vectors_width_ >= width &&
+      dummy_motion_vectors_height_ >= height) {
+    return dummy_motion_vectors_.Get();
+  }
+  dummy_motion_vectors_.Reset();
+
+  D3D12_RESOURCE_DESC desc = {};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  desc.Width = width;
+  desc.Height = height;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = 1;
+  desc.Format = DXGI_FORMAT_R16G16_FLOAT;
+  desc.SampleDesc.Count = 1;
+  desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+  desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+
+  D3D12_HEAP_PROPERTIES heap = {};
+  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+  heap.CreationNodeMask = 1;
+  heap.VisibleNodeMask = 1;
+
+  if (FAILED(device_->CreateCommittedResource(
+          &heap, D3D12_HEAP_FLAG_NONE, &desc,
+          D3D12_RESOURCE_STATE_COMMON, nullptr,
+          IID_PPV_ARGS(&dummy_motion_vectors_)))) {
+    XELOGE("FSR3: Failed to create the stand-in motion vector texture");
+    return nullptr;
+  }
+  dummy_motion_vectors_width_ = width;
+  dummy_motion_vectors_height_ = height;
+
+  if (command_list != nullptr) {
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = dummy_motion_vectors_.Get();
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMPUTE_READ;
+    command_list->ResourceBarrier(1, &barrier);
+  }
+  return dummy_motion_vectors_.Get();
 }
 
 void D3D12Fsr3::ShutdownUpscaling() {
@@ -199,6 +309,8 @@ void D3D12Fsr3::ShutdownUpscaling() {
     pfn_destroy(&upscale_context_, nullptr);
   }
   upscale_context_ = nullptr;
+  ResetAuxiliaryTextures();
+  device_ = nullptr;
   if (availability_ == Availability::kUpscalingAvailable) {
     availability_ = Availability::kScaffoldOnly;
   }
@@ -209,15 +321,28 @@ bool D3D12Fsr3::DispatchUpscale(
     ID3D12Resource* depth, ID3D12Resource* motion_vectors,
     ID3D12Resource* output, uint32_t render_width, uint32_t render_height,
     uint32_t upscale_width, uint32_t upscale_height, float jitter_x,
-    float jitter_y, float frame_time_ms, float camera_near, float camera_far,
-    float camera_fov_y, bool reset) {
+    float jitter_y, float frame_time_ms, bool reset) {
   if (upscale_context_ == nullptr || command_list == nullptr ||
-      color == nullptr || depth == nullptr || output == nullptr) {
+      color == nullptr || output == nullptr) {
     return false;
   }
   auto pfn_dispatch =
       reinterpret_cast<PfnFfxDispatch>(functions_.dispatch);
   if (pfn_dispatch == nullptr) {
+    return false;
+  }
+
+  // The guest output stage has no access to the EDRAM depth buffer or to
+  // motion vectors, so stand-in inputs are used unless the caller supplies
+  // real ones.
+  if (depth == nullptr) {
+    depth = GetDummyDepth(command_list, render_width, render_height);
+  }
+  if (motion_vectors == nullptr) {
+    motion_vectors =
+        GetDummyMotionVectors(command_list, render_width, render_height);
+  }
+  if (depth == nullptr || motion_vectors == nullptr) {
     return false;
   }
 
@@ -230,10 +355,8 @@ bool D3D12Fsr3::DispatchUpscale(
   FfxApiResource output_resource = ffxApiGetResourceDX12(
       output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
   FfxApiResource motion_resource = {};
-  if (motion_vectors != nullptr) {
-    motion_resource = ffxApiGetResourceDX12(
-        motion_vectors, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-  }
+  motion_resource = ffxApiGetResourceDX12(
+      motion_vectors, FFX_API_RESOURCE_STATE_COMPUTE_READ);
 
   ffxDispatchDescUpscale dispatch_desc = {};
   dispatch_desc.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
@@ -259,9 +382,12 @@ bool D3D12Fsr3::DispatchUpscale(
   dispatch_desc.frameTimeDelta = frame_time_ms;
   dispatch_desc.preExposure = 1.0f;
   dispatch_desc.reset = reset || upscale_reset_pending_;
-  dispatch_desc.cameraNear = camera_near;
-  dispatch_desc.cameraFar = camera_far;
-  dispatch_desc.cameraFovAngleVertical = camera_fov_y;
+  // No camera matrices are available at the guest output stage. FSR3 uses these
+  // for its depth-relative disocclusion heuristics; neutral values keep the
+  // temporal pass working without them.
+  dispatch_desc.cameraNear = 0.1f;
+  dispatch_desc.cameraFar = 1000.0f;
+  dispatch_desc.cameraFovAngleVertical = 0.785398163f;
   dispatch_desc.viewSpaceToMetersFactor = 1.0f;
   dispatch_desc.flags = 0;
 

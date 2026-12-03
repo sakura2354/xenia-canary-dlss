@@ -81,18 +81,35 @@ class D3D12Fsr3 {
   void ShutdownUpscaling();
   bool is_upscaling_ready() const { return upscale_context_ != nullptr; }
 
-  // Records one FSR3 upscale dispatch. color/depth/motion_vectors are read at
-  // render resolution, output is written at presentation resolution (UAV).
-  // motion_vectors may be null, in which case a zero-motion field is used -
-  // the image is still temporally accumulated, just without per-object motion.
+  // Records one FSR3 upscale dispatch. color is read at render resolution,
+  // output is written at presentation resolution (must have UAV support).
+  //
+  // depth and motion_vectors are optional. When they are null (the only mode
+  // currently wired up - the guest output stage has no access to the EDRAM
+  // depth buffer or to motion vectors), a cleared depth of 1.0 and a zero
+  // motion vector field are substituted. The result is a temporally
+  // accumulated upscale without per-object motion, i.e. spatially comparable
+  // to FSR1 but with jitter-based accumulation.
   bool DispatchUpscale(ID3D12GraphicsCommandList* command_list,
                        ID3D12Resource* color, ID3D12Resource* depth,
                        ID3D12Resource* motion_vectors, ID3D12Resource* output,
                        uint32_t render_width, uint32_t render_height,
                        uint32_t upscale_width, uint32_t upscale_height,
                        float jitter_x, float jitter_y, float frame_time_ms,
-                       float camera_near, float camera_far, float camera_fov_y,
                        bool reset);
+
+  // Returns a cleared depth texture (R32_FLOAT, value 1.0) at the requested
+  // size, creating or resizing it as needed. Used when the caller has no real
+  // depth data.
+  ID3D12Resource* GetDummyDepth(ID3D12GraphicsCommandList* command_list,
+                                uint32_t width, uint32_t height);
+  // Returns a zeroed motion vector texture (R16G16_FLOAT) at the requested
+  // size.
+  ID3D12Resource* GetDummyMotionVectors(ID3D12GraphicsCommandList* command_list,
+                                       uint32_t width, uint32_t height);
+
+  // Releases the helper textures (device loss, resolution change, shutdown).
+  void ResetAuxiliaryTextures();
 
   // Set once by the caller when the scene is discontinuous (resolution change,
   // load, cut) so the runtime drops its history.
@@ -107,6 +124,9 @@ class D3D12Fsr3 {
 
   HMODULE module_ = nullptr;
 
+  // Device the upscaling context and helper textures belong to. Not owned.
+  ID3D12Device* device_ = nullptr;
+
   // Handle of the FSR3 upscaling context (ffxContext). Held as void* so this
   // header stays free of the SDK headers.
   void* upscale_context_ = nullptr;
@@ -116,6 +136,14 @@ class D3D12Fsr3 {
   uint32_t upscale_max_upscale_height_ = 0;
   bool upscale_reset_pending_ = true;
   bool upscale_dispatch_failed_ = false;
+
+  // Substitutes used when no real depth / motion vector data is available.
+  Microsoft::WRL::ComPtr<ID3D12Resource> dummy_depth_;
+  uint32_t dummy_depth_width_ = 0;
+  uint32_t dummy_depth_height_ = 0;
+  Microsoft::WRL::ComPtr<ID3D12Resource> dummy_motion_vectors_;
+  uint32_t dummy_motion_vectors_width_ = 0;
+  uint32_t dummy_motion_vectors_height_ = 0;
 
   // ffxFunctions as declared by ffx_api_loader.h, kept as a raw struct here so
   // that this header stays free of the SDK headers.
