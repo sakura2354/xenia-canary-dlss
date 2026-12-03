@@ -10,6 +10,8 @@
 #include "xenia/ui/d3d12/d3d12_fsr3.h"
 
 #include <atomic>
+#include <mutex>
+#include <string>
 
 #include "xenia/base/logging.h"
 
@@ -54,7 +56,21 @@ std::atomic<Fsr3GlobalState> g_fsr3_global_state{Fsr3GlobalState::kUnknown};
 // --d3d12_fsr3 cvar so the menu can flip it without touching cvar internals.
 std::atomic<bool> g_fsr3_guest_output_enabled{false};
 
+// Last reason the FSR3 path declined to run, for the UI.
+std::mutex g_fsr3_last_refusal_mutex;
+std::string g_fsr3_last_refusal;
+
 }  // namespace
+
+void SetFsr3LastRefusal(const std::string& reason) {
+  std::lock_guard<std::mutex> lock(g_fsr3_last_refusal_mutex);
+  g_fsr3_last_refusal = reason;
+}
+
+std::string GetFsr3LastRefusal() {
+  std::lock_guard<std::mutex> lock(g_fsr3_last_refusal_mutex);
+  return g_fsr3_last_refusal;
+}
 
 bool IsFsr3GuestOutputEnabled() {
   return g_fsr3_guest_output_enabled.load(std::memory_order_relaxed);
@@ -73,6 +89,7 @@ void SetFsr3GlobalState(Fsr3GlobalState state) {
 }
 
 std::string GetFsr3GlobalStateText() {
+  std::string refusal = GetFsr3LastRefusal();
   switch (GetFsr3GlobalState()) {
     case Fsr3GlobalState::kUnknown:
       return "FSR3: not probed yet";
@@ -80,6 +97,10 @@ std::string GetFsr3GlobalStateText() {
       return "FSR3: unavailable (runtime DLLs not found next to the "
              "executable)";
     case Fsr3GlobalState::kRuntimeOnly:
+      // Explain what is actually blocking instead of leaving it at "waiting".
+      if (!refusal.empty()) {
+        return "FSR3: runtime loaded, but not used - " + refusal;
+      }
       return "FSR3: runtime loaded, waiting for the first frame";
     case Fsr3GlobalState::kActive:
       return "FSR3: active (temporal upscaling, no motion vectors)";

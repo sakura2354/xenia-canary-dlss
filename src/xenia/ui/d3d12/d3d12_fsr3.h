@@ -57,6 +57,12 @@ void SetFsr3GlobalState(Fsr3GlobalState state);
 bool IsFsr3GuestOutputEnabled();
 void SetFsr3GuestOutputEnabled(bool enabled);
 
+// Why the FSR3 path last declined to run (window too small, letterboxed, ...).
+// Empty when it never refused. Lets the UI explain itself instead of showing a
+// permanently pending state.
+void SetFsr3LastRefusal(const std::string& reason);
+std::string GetFsr3LastRefusal();
+
 class D3D12Fsr3 {
  public:
   // How much of the pipeline is actually usable on this machine.

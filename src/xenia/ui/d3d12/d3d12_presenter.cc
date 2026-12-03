@@ -48,6 +48,23 @@ namespace xe {
 namespace ui {
 namespace d3d12 {
 
+namespace {
+
+// The FSR3 path can decline to run for a number of legitimate reasons (window
+// not large enough, letterboxing, missing runtime). Logging each of them every
+// frame would flood the log, so each distinct reason is reported once.
+void Fsr3LogRefusalOnce(const std::string& reason) {
+  static std::mutex mutex;
+  static std::set<std::string> logged;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!logged.insert(reason).second) {
+    return;
+  }
+  XELOGI("FSR3: not used - {}", reason);
+}
+
+}  // namespace
+
 // Generated with `xb buildshaders`.
 namespace shaders {
 #include "xenia/ui/shaders/bytecode/d3d12_5_1/guest_output_bilinear_dither_ps.h"
@@ -1177,11 +1194,14 @@ namespace {
 
 // The FSR3 path can decline to run for a number of legitimate reasons (window
 // not large enough, letterboxing, missing runtime). Logging each of them every
-// frame would flood the log, so each distinct reason is reported once.
+// frame would flood the log, so each distinct reason is reported once - and the
+// most recent one is also published so the GPU menu can show it instead of the
+// unhelpful "waiting for the first frame".
 void Fsr3LogRefusalOnce(const std::string& reason) {
   static std::mutex mutex;
   static std::set<std::string> logged;
   std::lock_guard<std::mutex> lock(mutex);
+  SetFsr3LastRefusal(reason);
   if (!logged.insert(reason).second) {
     return;
   }
