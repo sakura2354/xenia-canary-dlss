@@ -51,6 +51,10 @@ namespace d3d12 {
 
 namespace {
 
+// Matches the clear colour used for the back buffer in PaintAndPresentImpl; the
+// letterbox bars around the upscaled image must be the same black.
+constexpr float kFsr3LetterboxClearColor[] = {0.0f, 0.0f, 0.0f, 1.0f};
+
 // The FSR3 path can decline to run for a number of legitimate reasons (window
 // not large enough, letterboxing, missing runtime). Logging each of them every
 // frame would flood the log, so each distinct reason is reported once - and the
@@ -1447,8 +1451,9 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
       }
     }
     if (bar_count) {
-      command_list->ClearRenderTargetView(back_buffer_rtv, kBackBufferClearColor,
-                                          bar_count, used_bars);
+      command_list->ClearRenderTargetView(back_buffer_rtv,
+                                          kFsr3LetterboxClearColor, bar_count,
+                                          used_bars);
     }
     back_buffer_clear_needed = false;
   }
