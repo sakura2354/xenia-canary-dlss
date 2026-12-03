@@ -1234,8 +1234,15 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
     // size, so it is done lazily here where the real sizes are known.
     if (!fsr3_.InitializeUpscaling(device, render_width, render_height,
                                    upscale_width, upscale_height)) {
+      Fsr3LogRefusalOnce(fmt::format(
+          "the FSR3 upscaling context could not be created for a {}x{} -> "
+          "{}x{} upscale - see the FSR3 error above",
+          render_width, render_height, upscale_width, upscale_height));
       return false;
     }
+    Fsr3LogRefusalOnce(fmt::format(
+        "upscaling context created for {}x{} -> {}x{}", render_width,
+        render_height, upscale_width, upscale_height));
   }
 
   // Destination texture (UAV-capable; swap chain buffers can't be UAVs).
