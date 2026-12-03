@@ -245,7 +245,7 @@ ID3D12Resource* D3D12Fsr3::GetDummyDepth(
     barrier.Transition.pResource = dummy_depth_.Get();
     barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMPUTE_READ;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     command_list->ResourceBarrier(1, &barrier);
   }
   return dummy_depth_.Get();
@@ -293,7 +293,7 @@ ID3D12Resource* D3D12Fsr3::GetDummyMotionVectors(
     barrier.Transition.pResource = dummy_motion_vectors_.Get();
     barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMPUTE_READ;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
     command_list->ResourceBarrier(1, &barrier);
   }
   return dummy_motion_vectors_.Get();
