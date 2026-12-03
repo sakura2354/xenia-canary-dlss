@@ -1788,6 +1788,48 @@ void D3D12RenderTargetCache::RestoreEdramSnapshot(const void* snapshot,
   }
 }
 
+void* D3D12RenderTargetCache::GetLastUpdateHostDepthHandle(
+    uint32_t* width_out, uint32_t* height_out, uint32_t* format_out) const {
+  if (width_out) {
+    *width_out = 0;
+  }
+  if (height_out) {
+    *height_out = 0;
+  }
+  if (format_out) {
+    *format_out = 0;
+  }
+  // Only host render targets hold a real depth texture; the pixel shader
+  // interlock path computes depth in shader, and there is nothing to hand out.
+  if (GetPath() != Path::kHostRenderTargets ||
+      !are_accumulated_render_targets_valid_) {
+    return nullptr;
+  }
+  const RenderTarget* render_target = last_update_accumulated_render_targets_[0];
+  if (render_target == nullptr) {
+    return nullptr;
+  }
+  if (!render_target->key().is_depth) {
+    return nullptr;
+  }
+  ID3D12Resource* resource =
+      static_cast<const D3D12RenderTarget*>(render_target)->resource();
+  if (resource == nullptr) {
+    return nullptr;
+  }
+  D3D12_RESOURCE_DESC resource_desc = resource->GetDesc();
+  if (width_out) {
+    *width_out = uint32_t(resource_desc.Width);
+  }
+  if (height_out) {
+    *height_out = resource_desc.Height;
+  }
+  if (format_out) {
+    *format_out = uint32_t(resource_desc.Format);
+  }
+  return resource;
+}
+
 DXGI_FORMAT D3D12RenderTargetCache::GetColorResourceDXGIFormat(
     xenos::ColorRenderTargetFormat format) const {
   // Typed should be preferred over typeless so there are more opportunities for

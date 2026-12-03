@@ -135,6 +135,13 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   static DXGI_FORMAT GetDepthSRVStencilDXGIFormat(
       xenos::DepthRenderTargetFormat format);
 
+  // Exposes the depth render target of the most recent draw to host-side
+  // consumers (the FSR3 guest output upscaler needs scene depth). See
+  // RenderTargetCache::GetLastUpdateHostDepthHandle for the lifetime rules -
+  // the returned resource is borrowed and only valid for the current frame.
+  void* GetLastUpdateHostDepthHandle(uint32_t* width_out, uint32_t* height_out,
+                                     uint32_t* format_out) const override;
+
  protected:
   bool IsGammaFormatHostStorageSeparate() const override;
 

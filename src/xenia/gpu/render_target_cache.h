@@ -250,6 +250,20 @@ class RenderTargetCache {
   uint32_t GetLastUpdateBoundRenderTargets(
       uint32_t* depth_and_color_formats_out = nullptr) const;
 
+  // Host-specific handle of the depth render target used by the most recent
+  // successful Update, for consumers outside the emulation core - host-side
+  // upscalers (FSR3) that need the scene depth. nullptr when host render
+  // targets aren't in use, no depth was bound, or the path doesn't expose one.
+  //
+  // The handle is borrowed: it stays valid only until the render target cache
+  // recycles or evicts that target, which happens at frame boundaries, so a
+  // consumer must use it within the frame it was published for.
+  virtual void* GetLastUpdateHostDepthHandle(uint32_t* width_out,
+                                             uint32_t* height_out,
+                                             uint32_t* format_out) const {
+    return nullptr;
+  }
+
  protected:
   RenderTargetCache(const RegisterFile& register_file, const Memory& memory,
                     TraceWriter* trace_writer, uint32_t draw_resolution_scale_x,
