@@ -1272,11 +1272,43 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
   const float jitter_x = (halton(phase + 1, 2) - 0.5f);
   const float jitter_y = (halton(phase + 1, 3) - 0.5f);
 
-  bool dispatched = fsr3_.DispatchUpscale(
-      command_list, guest_output, nullptr, nullptr, fsr3_output, render_width,
-      render_height, upscale_width, upscale_height, jitter_x, jitter_y,
-      1000.0f / 60.0f, false);
+  // Scene depth published by the emulation thread for this frame, if any. Only
+  // used when it matches the guest output size; otherwise the stand-in depth is
+  // used, since a mismatched size would feed FSR3 garbage.
+  ID3D12Resource* depth_resource = nullptr;
+  {
+    GuestDepthForUpscaling guest_depth = GetGuestDepthForUpscaling();
+    if (guest_depth.resource != nullptr && guest_depth.width == render_width &&
+        guest_depth.height == render_height) {
+      depth_resource = static_cast<ID3D12Resource*>(guest_depth.resource);
+    }
+  }
+  if (depth_resource != nullptr) {
+    // The depth render target is left in a render-target state by drawing; make
+    // it readable for the upscale, then put it back.
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = depth_resource;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    command_list->ResourceBarrier(1, &barrier);
+  }
 
+  bool dispatched = fsr3_.DispatchUpscale(
+      command_list, guest_output, depth_resource, nullptr, fsr3_output,
+      render_width, render_height, upscale_width, upscale_height, jitter_x,
+      jitter_y, 1000.0f / 60.0f, false);
+
+  if (depth_resource != nullptr) {
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = depth_resource;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    command_list->ResourceBarrier(1, &barrier);
+  }
   // Restore states regardless of the dispatch result so the effect loop and
   // the copy below see what they expect.
   {

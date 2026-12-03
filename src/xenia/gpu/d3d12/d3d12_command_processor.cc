@@ -2277,6 +2277,25 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
 
   auto aspect = graphics_system_->GetScaledAspectRatio();
 
+  // Publish the depth render target of the frame being presented so host-side
+  // upscalers can use it. This is a borrowed handle - the presenter only relays
+  // it, and D3D12RenderTargetCache keeps the target alive for the frame - so
+  // clear it again once the refresh has been submitted below.
+  {
+    uint32_t depth_width = 0;
+    uint32_t depth_height = 0;
+    uint32_t depth_format = 0;
+    void* depth_handle = render_target_cache_->GetLastUpdateHostDepthHandle(
+        &depth_width, &depth_height, &depth_format);
+    if (depth_handle != nullptr) {
+      presenter->SetGuestDepthForUpscaling(depth_handle, depth_width,
+                                          depth_height, depth_format,
+                                          GetCurrentFrame());
+    } else {
+      presenter->ClearGuestDepthForUpscaling();
+    }
+  }
+
   presenter->RefreshGuestOutput(
       uint32_t(swap_texture_desc.Width), uint32_t(swap_texture_desc.Height),
       aspect.first, aspect.second,
