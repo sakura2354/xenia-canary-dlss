@@ -568,11 +568,26 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
         Fsr3LogRefusalOnce(
             "the AMD FidelityFX runtime DLLs are not next to xenia_canary.exe");
       } else {
+        // The area the image actually occupies; when the aspect ratio forces
+        // letterboxing this is smaller than the back buffer.
+        uint32_t image_width = guest_output_flow.effect_count
+                                   ? guest_output_flow
+                                         .effect_output_sizes
+                                             [guest_output_flow.effect_count - 1]
+                                         .first
+                                   : guest_output_properties.frontbuffer_width;
+        uint32_t image_height =
+            guest_output_flow.effect_count
+                ? guest_output_flow
+                      .effect_output_sizes[guest_output_flow.effect_count - 1]
+                      .second
+                : guest_output_properties.frontbuffer_height;
         fsr3_handled = TryPaintGuestOutputWithFsr3(
             command_list, device, guest_output_resource.Get(),
             guest_output_properties, guest_output_flow.output_x,
-            guest_output_flow.output_y, back_buffer, back_buffer_rtv,
-            back_buffer_acquired, back_buffer_bound);
+            guest_output_flow.output_y, image_width, image_height, back_buffer,
+            back_buffer_rtv, back_buffer_acquired, back_buffer_bound,
+            back_buffer_clear_needed);
       }
     }
     if (fsr3_handled) {
@@ -1196,36 +1211,30 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
 bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
     ID3D12GraphicsCommandList* command_list, ID3D12Device* device,
     ID3D12Resource* guest_output, const GuestOutputProperties& properties,
-    int32_t output_x, int32_t output_y, ID3D12Resource* back_buffer,
+    int32_t output_x, int32_t output_y, uint32_t output_width,
+    uint32_t output_height, ID3D12Resource* back_buffer,
     D3D12_CPU_DESCRIPTOR_HANDLE back_buffer_rtv, bool& back_buffer_acquired,
-    bool& back_buffer_bound) {
-  // The swap chain (and therefore the destination rect) is in window pixels;
-  // the guest output is at the guest's render resolution.
+    bool& back_buffer_bound, bool& back_buffer_clear_needed) {
+  // The guest output is at the guest's render resolution; the image is
+  // presented into a output_width x output_height rectangle at
+  // (output_x, output_y) inside the back buffer. With aspect-ratio
+  // letterboxing that rectangle is smaller than the back buffer, so the upscale
+  // is done to the rectangle and the surrounding bars are cleared afterwards.
   const uint32_t render_width = properties.frontbuffer_width;
   const uint32_t render_height = properties.frontbuffer_height;
-  const uint32_t upscale_width = paint_context_.swap_chain_width;
-  const uint32_t upscale_height = paint_context_.swap_chain_height;
-  if (!render_width || !render_height) {
+  const uint32_t upscale_width = output_width;
+  const uint32_t upscale_height = output_height;
+  if (!render_width || !render_height || !upscale_width || !upscale_height) {
     Fsr3LogRefusalOnce("guest output has no size yet");
     return false;
   }
-  // Only upscale when the window is actually larger than the guest image -
-  // otherwise there is nothing for the upscaler to do.
+  // Only upscale when the presented image is actually larger than the guest
+  // render - otherwise there is nothing for the upscaler to do.
   if (upscale_width < render_width || upscale_height < render_height) {
     Fsr3LogRefusalOnce(fmt::format(
         "window {}x{} is not larger than the guest image {}x{} - maximise the "
         "window or play in fullscreen",
         upscale_width, upscale_height, render_width, render_height));
-    return false;
-  }
-  // Letterboxed presentation (aspect correction) isn't handled by this path -
-  // it upscales the whole guest image to the whole surface. Fall back to the
-  // regular effect chain so the image keeps its aspect ratio.
-  if (output_x != 0 || output_y != 0) {
-    Fsr3LogRefusalOnce(fmt::format(
-        "letterboxed presentation (offset {}x{}) - the FSR3 path only handles "
-        "a full-surface image",
-        output_x, output_y));
     return false;
   }
 
@@ -1379,23 +1388,74 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
     return false;
   }
 
-  // Copy the upscaled image into the swap chain back buffer.
-  // The back buffer may already be in COPY_DEST (transitioned here) or in RTV
-  // state (if an earlier effect drew to it) - in the latter case it is
-  // transitioned to COPY_DEST first.
+  // Get the back buffer into RTV state so the letterbox bars can be cleared
+  // before the image is placed.
   if (!back_buffer_acquired) {
-    D3D12_RESOURCE_BARRIER barrier_present_to_copy_dest = {};
-    barrier_present_to_copy_dest.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier_present_to_copy_dest.Transition.pResource = back_buffer;
-    barrier_present_to_copy_dest.Transition.Subresource =
+    D3D12_RESOURCE_BARRIER barrier_present_to_rtv = {};
+    barrier_present_to_rtv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier_present_to_rtv.Transition.pResource = back_buffer;
+    barrier_present_to_rtv.Transition.Subresource =
         D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    barrier_present_to_copy_dest.Transition.StateBefore =
-        D3D12_RESOURCE_STATE_PRESENT;
-    barrier_present_to_copy_dest.Transition.StateAfter =
-        D3D12_RESOURCE_STATE_COPY_DEST;
-    command_list->ResourceBarrier(1, &barrier_present_to_copy_dest);
+    barrier_present_to_rtv.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+    barrier_present_to_rtv.Transition.StateAfter =
+        D3D12_RESOURCE_STATE_RENDER_TARGET;
+    command_list->ResourceBarrier(1, &barrier_present_to_rtv);
     back_buffer_acquired = true;
-  } else if (back_buffer_bound) {
+    back_buffer_bound = true;
+  } else if (!back_buffer_bound) {
+    D3D12_RESOURCE_BARRIER barrier_copy_dest_to_rtv = {};
+    barrier_copy_dest_to_rtv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier_copy_dest_to_rtv.Transition.pResource = back_buffer;
+    barrier_copy_dest_to_rtv.Transition.Subresource =
+        D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier_copy_dest_to_rtv.Transition.StateBefore =
+        D3D12_RESOURCE_STATE_COPY_DEST;
+    barrier_copy_dest_to_rtv.Transition.StateAfter =
+        D3D12_RESOURCE_STATE_RENDER_TARGET;
+    command_list->ResourceBarrier(1, &barrier_copy_dest_to_rtv);
+    back_buffer_bound = true;
+  }
+
+  // Clear the letterbox / pillarbox bars around the image so they stay black.
+  // The image itself is written by the copy below, so only the bars that fall
+  // outside it are cleared.
+  if (output_x != 0 || output_y != 0 ||
+      output_width != paint_context_.swap_chain_width ||
+      output_height != paint_context_.swap_chain_height) {
+    const int64_t left = output_x;
+    const int64_t top = output_y;
+    const int64_t right = int64_t(output_x) + int64_t(output_width);
+    const int64_t bottom = int64_t(output_y) + int64_t(output_height);
+    const D3D12_RECT bars[4] = {
+        {0, 0, LONG(paint_context_.swap_chain_width), LONG(std::max<int64_t>(top, 0))},
+        {0, LONG(std::min<int64_t>(bottom, paint_context_.swap_chain_height)),
+         LONG(paint_context_.swap_chain_width),
+         LONG(paint_context_.swap_chain_height)},
+        {0, LONG(std::max<int64_t>(top, 0)), LONG(std::max<int64_t>(left, 0)),
+         LONG(std::min<int64_t>(bottom, paint_context_.swap_chain_height))},
+        {LONG(std::min<int64_t>(right, paint_context_.swap_chain_width)),
+         LONG(std::max<int64_t>(top, 0)),
+         LONG(paint_context_.swap_chain_width),
+         LONG(std::min<int64_t>(bottom, paint_context_.swap_chain_height))},
+    };
+    UINT bar_count = 0;
+    D3D12_RECT used_bars[4];
+    for (const D3D12_RECT& bar : bars) {
+      if (bar.right > bar.left && bar.bottom > bar.top) {
+        used_bars[bar_count++] = bar;
+      }
+    }
+    if (bar_count) {
+      command_list->ClearRenderTargetView(back_buffer_rtv, kBackBufferClearColor,
+                                          bar_count, used_bars);
+    }
+    back_buffer_clear_needed = false;
+  }
+
+  // Place the upscaled image into its rectangle. The destination rect can be
+  // smaller than the back buffer, so CopyResource can't be used.
+  back_buffer_bound = false;
+  {
     D3D12_RESOURCE_BARRIER barrier_rtv_to_copy_dest = {};
     barrier_rtv_to_copy_dest.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier_rtv_to_copy_dest.Transition.pResource = back_buffer;
@@ -1407,7 +1467,27 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
         D3D12_RESOURCE_STATE_COPY_DEST;
     command_list->ResourceBarrier(1, &barrier_rtv_to_copy_dest);
   }
-  command_list->CopyResource(back_buffer, fsr3_output);
+  D3D12_TEXTURE_COPY_LOCATION copy_dest = {};
+  copy_dest.pResource = back_buffer;
+  copy_dest.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  copy_dest.SubresourceIndex = 0;
+  D3D12_TEXTURE_COPY_LOCATION copy_source = {};
+  copy_source.pResource = fsr3_output;
+  copy_source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  copy_source.SubresourceIndex = 0;
+  D3D12_BOX copy_box = {};
+  copy_box.left = 0;
+  copy_box.top = 0;
+  copy_box.front = 0;
+  copy_box.right = upscale_width;
+  copy_box.bottom = upscale_height;
+  copy_box.back = 1;
+  command_list->CopyTextureRegion(&copy_dest, UINT(std::max(output_x, int32_t(0))),
+                                 UINT(std::max(output_y, int32_t(0))), 0,
+                                 &copy_source, &copy_box);
+  Fsr3LogRefusalOnce(fmt::format(
+      "upscaling {}x{} -> {}x{} at offset {}x{}", render_width, render_height,
+      upscale_width, upscale_height, output_x, output_y));
   // The rest of PaintAndPresentImpl expects the back buffer to be in RTV state
   // when it draws the cursor / UI overlays, and transitions it to PRESENT at
   // the end.

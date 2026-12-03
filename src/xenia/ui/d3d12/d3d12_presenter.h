@@ -315,10 +315,13 @@ class D3D12Presenter final : public Presenter {
                                    ID3D12Resource* guest_output,
                                    const GuestOutputProperties& properties,
                                    int32_t output_x, int32_t output_y,
+                                   uint32_t output_width,
+                                   uint32_t output_height,
                                    ID3D12Resource* back_buffer,
                                    D3D12_CPU_DESCRIPTOR_HANDLE back_buffer_rtv,
                                    bool& back_buffer_acquired,
-                                   bool& back_buffer_bound);
+                                   bool& back_buffer_bound,
+                                   bool& back_buffer_clear_needed);
 
   const D3D12Provider& provider_;
 
