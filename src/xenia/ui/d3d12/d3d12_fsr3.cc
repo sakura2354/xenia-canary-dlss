@@ -205,7 +205,6 @@ bool D3D12Fsr3::InitializeUpscaling(ID3D12Device* device,
 
   ffxCreateContextDescUpscale upscale_desc = {};
   upscale_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-  upscale_desc.header.pNext = &backend_desc.header;
   // Linear-space blending is done by Xenia before the guest output, so the
   // colour reaching this stage is already perceptual; depth is 0...1 forward.
   upscale_desc.flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
@@ -214,6 +213,17 @@ bool D3D12Fsr3::InitializeUpscaling(ID3D12Device* device,
   upscale_desc.maxUpscaleSize.width = max_upscale_width;
   upscale_desc.maxUpscaleSize.height = max_upscale_height;
   upscale_desc.fpMessage = nullptr;
+
+  // Since FSR SDK 2.1 the API version has to be declared explicitly; without
+  // this the runtime refuses to create the context, which is why the state used
+  // to stay at "runtime loaded" forever. Chain: upscale -> version -> backend.
+  ffxCreateContextDescUpscaleVersion version_desc = {};
+  version_desc.header.type =
+      FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
+  version_desc.version = FFX_UPSCALER_VERSION;
+  version_desc.header.pNext = &backend_desc.header;
+
+  upscale_desc.header.pNext = &version_desc.header;
 
   ffxContext context = nullptr;
   ffxReturnCode_t result = pfn_create(&context, &upscale_desc.header, nullptr);
