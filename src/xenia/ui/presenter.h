@@ -320,6 +320,20 @@ class Presenter {
       uint32_t frontbuffer_width, uint32_t frontbuffer_height,
       uint32_t display_aspect_ratio_x, uint32_t display_aspect_ratio_y,
       std::function<bool(GuestOutputRefreshContext& context)> refresher);
+
+  // Scene depth published by the GPU emulation thread for host-side upscalers
+  // (FSR3) that need it. These are backend handles, meaningless to the
+  // presenter itself - it only relays them to the implementation. The frame
+  // index lets an implementation ignore stale data.
+  void SetGuestDepthForUpscaling(void* resource, uint32_t width,
+                                 uint32_t height, uint32_t format,
+                                 uint64_t frame);
+  void ClearGuestDepthForUpscaling();
+
+  // Read access for implementations, protected by the same mutex as the
+  // configuration. Returns an empty (null resource) value when no depth has
+  // been published.
+  GuestDepthForUpscaling GetGuestDepthForUpscaling() const;
   // The implementation must be callable from any thread, including from
   // multiple at the same time, and it should acquire the latest guest output
   // image via ConsumeGuestOutput.
@@ -367,6 +381,17 @@ class Presenter {
   };
 
   static constexpr uint32_t kGuestOutputMailboxSize = 3;
+
+  // Scene depth handed over by the GPU emulation thread for host upscalers.
+  // Backend handle, opaque to the presenter - only relayed to the
+  // implementation through GetGuestDepthForUpscaling.
+  struct GuestDepthForUpscaling {
+    void* resource = nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t format = 0;
+    uint64_t frame = 0;
+  };
 
   struct GuestOutputProperties {
     // At least any value being 0 here means the guest output is disabled for
@@ -939,9 +964,14 @@ class Presenter {
   // repaint request anyway.
   std::atomic<bool> ui_thread_paint_requested_{false};
 
-  std::mutex guest_output_paint_config_mutex_;
-  // UI thread: writable, guest output thread: read-only.
+  std::mutex guest_output_paint_config_mutex_;  // UI thread: writable, guest output thread: read-only.
   GuestOutputPaintConfig guest_output_paint_config_;
+
+  // Scene depth published by the GPU emulation thread for host upscalers.
+  // Mutex-protected because publishing (emulation thread) and painting (guest
+  // output or UI thread) happen on different threads.
+  mutable std::mutex guest_depth_for_upscaling_mutex_;
+  GuestDepthForUpscaling guest_depth_for_upscaling_;
 
   // Single-producer-multiple-consumers (lock-free SPSC + consumer lock) mailbox
   // for presenting of the most up-to-date guest output image without long

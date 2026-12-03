@@ -354,6 +354,27 @@ void Presenter::PaintFromUIThread(bool force_paint) {
   }
 }
 
+void Presenter::SetGuestDepthForUpscaling(void* resource, uint32_t width,
+                                          uint32_t height, uint32_t format,
+                                          uint64_t frame) {
+  std::lock_guard<std::mutex> lock(guest_depth_for_upscaling_mutex_);
+  guest_depth_for_upscaling_.resource = resource;
+  guest_depth_for_upscaling_.width = width;
+  guest_depth_for_upscaling_.height = height;
+  guest_depth_for_upscaling_.format = format;
+  guest_depth_for_upscaling_.frame = frame;
+}
+
+void Presenter::ClearGuestDepthForUpscaling() {
+  std::lock_guard<std::mutex> lock(guest_depth_for_upscaling_mutex_);
+  guest_depth_for_upscaling_ = GuestDepthForUpscaling();
+}
+
+Presenter::GuestDepthForUpscaling Presenter::GetGuestDepthForUpscaling() const {
+  std::lock_guard<std::mutex> lock(guest_depth_for_upscaling_mutex_);
+  return guest_depth_for_upscaling_;
+}
+
 bool Presenter::RefreshGuestOutput(
     uint32_t frontbuffer_width, uint32_t frontbuffer_height,
     uint32_t display_aspect_ratio_x, uint32_t display_aspect_ratio_y,
