@@ -321,6 +321,17 @@ class Presenter {
       uint32_t display_aspect_ratio_x, uint32_t display_aspect_ratio_y,
       std::function<bool(GuestOutputRefreshContext& context)> refresher);
 
+  // Scene depth handed over by the GPU emulation thread for host upscalers.
+  // Backend handle, opaque to the presenter - only relayed to the
+  // implementation through GetGuestDepthForUpscaling.
+  struct GuestDepthForUpscaling {
+    void* resource = nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t format = 0;
+    uint64_t frame = 0;
+  };
+
   // Scene depth published by the GPU emulation thread for host-side upscalers
   // (FSR3) that need it. These are backend handles, meaningless to the
   // presenter itself - it only relays them to the implementation. The frame
@@ -381,17 +392,6 @@ class Presenter {
   };
 
   static constexpr uint32_t kGuestOutputMailboxSize = 3;
-
-  // Scene depth handed over by the GPU emulation thread for host upscalers.
-  // Backend handle, opaque to the presenter - only relayed to the
-  // implementation through GetGuestDepthForUpscaling.
-  struct GuestDepthForUpscaling {
-    void* resource = nullptr;
-    uint32_t width = 0;
-    uint32_t height = 0;
-    uint32_t format = 0;
-    uint64_t frame = 0;
-  };
 
   struct GuestOutputProperties {
     // At least any value being 0 here means the guest output is disabled for
