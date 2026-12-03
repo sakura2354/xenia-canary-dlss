@@ -277,6 +277,8 @@ class EmulatorWindow {
   void CpuBreakIntoHostDebugger();
   void GpuTraceFrame();
   void GpuClearCaches();
+  void ToggleFsr3();
+  void ShowFsr3Status();
   void ToggleDisplayConfigDialog();
   void ToggleControllerVibration();
   void ShowCompatibility();

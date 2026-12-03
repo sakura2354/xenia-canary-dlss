@@ -52,6 +52,11 @@
 #include "xenia/ui/ui_event.h"
 #include "xenia/ui/virtual_key.h"
 
+// The FSR3 guest output path only exists in the Direct3D 12 backend.
+#if XE_PLATFORM_WIN32
+#include "xenia/ui/d3d12/d3d12_fsr3.h"
+#endif  // XE_PLATFORM_WIN32
+
 #include "version.h"
 
 DECLARE_bool(debug);
@@ -890,6 +895,18 @@ bool EmulatorWindow::Initialize() {
         MenuItem::Create(MenuItem::Type::kString, "&Clear Runtime Caches", "F5",
                          std::bind(&EmulatorWindow::GpuClearCaches, this)));
   }
+  gpu_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
+  {
+    // AMD FidelityFX (FSR3) guest output upscaling. The runtime DLLs are not
+    // bundled, so the item is always present but reports its state when they're
+    // missing.
+    gpu_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "AMD FSR3 &Upscaling", "",
+        std::bind(&EmulatorWindow::ToggleFsr3, this)));
+    gpu_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "FSR3 &Status", "",
+        std::bind(&EmulatorWindow::ShowFsr3Status, this)));
+  }
   main_menu->AddChild(std::move(gpu_menu));
 
   // Display menu.
@@ -1695,6 +1712,49 @@ void EmulatorWindow::GpuTraceFrame() {
 void EmulatorWindow::GpuClearCaches() {
   emulator()->graphics_system()->ClearCaches();
 }
+
+#if XE_PLATFORM_WIN32
+
+void EmulatorWindow::ToggleFsr3() {
+  // Only meaningful on top of the D3D12 backend; the FSR3 path lives in the
+  // D3D12 presenter. On other backends the state simply stays unavailable.
+  const bool new_enabled = !ui::d3d12::IsFsr3GuestOutputEnabled();
+  ui::d3d12::SetFsr3GuestOutputEnabled(new_enabled);
+
+  if (!new_enabled) {
+    ShowFsr3Status();
+    return;
+  }
+
+  // Turning it on without the runtime present would silently do nothing, so
+  // say why instead of leaving the user guessing.
+  const ui::d3d12::Fsr3GlobalState state = ui::d3d12::GetFsr3GlobalState();
+  if (state == ui::d3d12::Fsr3GlobalState::kUnknown ||
+      state == ui::d3d12::Fsr3GlobalState::kUnavailable) {
+    ui::d3d12::SetFsr3GuestOutputEnabled(false);
+  }
+  ShowFsr3Status();
+}
+
+void EmulatorWindow::ShowFsr3Status() {
+  const std::string status = ui::d3d12::GetFsr3GlobalStateText();
+  const bool enabled = ui::d3d12::IsFsr3GuestOutputEnabled();
+  XELOGI("FSR3: {} (guest output {})", status,
+         enabled ? "through FSR3" : "through the built-in effects");
+
+  std::string title = enabled ? "FSR3 enabled" : "FSR3 disabled";
+  std::string description = status;
+  app_context_.CallInUIThread([this, title, description]() {
+    new xe::ui::HostNotificationWindow(imgui_drawer(), title, description, 0);
+  });
+}
+
+#else  // XE_PLATFORM_WIN32
+
+void EmulatorWindow::ToggleFsr3() {}
+void EmulatorWindow::ShowFsr3Status() {}
+
+#endif  // XE_PLATFORM_WIN32
 
 void EmulatorWindow::SetFullscreen(bool fullscreen_) {
   if (window_->IsFullscreen() == fullscreen_) {

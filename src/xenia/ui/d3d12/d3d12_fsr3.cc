@@ -9,6 +9,8 @@
 
 #include "xenia/ui/d3d12/d3d12_fsr3.h"
 
+#include <atomic>
+
 #include "xenia/base/logging.h"
 
 // The AMD FidelityFX API declarations.
@@ -42,9 +44,51 @@ typedef ffxReturnCode_t (*PfnFfxDispatch)(ffxContext*,
 
 }  // namespace
 
-D3D12Fsr3::D3D12Fsr3() = default;
+namespace {
 
-D3D12Fsr3::~D3D12Fsr3() {
+// Process-wide FSR3 state, read by the emulator menu. Atomic so that the
+// presentation thread can publish it without the UI thread locking anything.
+std::atomic<Fsr3GlobalState> g_fsr3_global_state{Fsr3GlobalState::kUnknown};
+
+// Whether the guest output should be presented through FSR3. Mirrors the
+// --d3d12_fsr3 cvar so the menu can flip it without touching cvar internals.
+std::atomic<bool> g_fsr3_guest_output_enabled{false};
+
+}  // namespace
+
+bool IsFsr3GuestOutputEnabled() {
+  return g_fsr3_guest_output_enabled.load(std::memory_order_relaxed);
+}
+
+void SetFsr3GuestOutputEnabled(bool enabled) {
+  g_fsr3_guest_output_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+Fsr3GlobalState GetFsr3GlobalState() {
+  return g_fsr3_global_state.load(std::memory_order_relaxed);
+}
+
+void SetFsr3GlobalState(Fsr3GlobalState state) {
+  g_fsr3_global_state.store(state, std::memory_order_relaxed);
+}
+
+std::string GetFsr3GlobalStateText() {
+  switch (GetFsr3GlobalState()) {
+    case Fsr3GlobalState::kUnknown:
+      return "FSR3: not probed yet";
+    case Fsr3GlobalState::kUnavailable:
+      return "FSR3: unavailable (runtime DLLs not found next to the "
+             "executable)";
+    case Fsr3GlobalState::kRuntimeOnly:
+      return "FSR3: runtime loaded, waiting for the first frame";
+    case Fsr3GlobalState::kActive:
+      return "FSR3: active (temporal upscaling, no motion vectors)";
+    default:
+      return "FSR3: unknown";
+  }
+}
+
+D3D12Fsr3::D3D12Fsr3() = default;D3D12Fsr3::~D3D12Fsr3() {
   if (module_ != nullptr) {
     FreeLibrary(module_);
     module_ = nullptr;
@@ -85,6 +129,7 @@ bool D3D12Fsr3::LoadRuntime() {
         "enable it.",
         kLoaderDllName);
     availability_ = Availability::kUnavailable;
+    SetFsr3GlobalState(Fsr3GlobalState::kUnavailable);
     return false;
   }
 
@@ -114,6 +159,7 @@ bool D3D12Fsr3::LoadRuntime() {
   // usable - the adapter still has to satisfy FSR's requirements (typed UAV
   // load, R16G16B16A16_UNORM). Those are checked where the device is known.
   availability_ = Availability::kScaffoldOnly;
+  SetFsr3GlobalState(Fsr3GlobalState::kRuntimeOnly);
 
   if (!loader_version_.empty()) {
     XELOGI("FSR3: AMD FidelityFX runtime loaded ({})", loader_version_);
@@ -186,6 +232,7 @@ bool D3D12Fsr3::InitializeUpscaling(ID3D12Device* device,
   upscale_reset_pending_ = true;
   upscale_dispatch_failed_ = false;
   availability_ = Availability::kUpscalingAvailable;
+  SetFsr3GlobalState(Fsr3GlobalState::kActive);
   XELOGI("FSR3: Upscaling context created ({})", GetStatusText());
   return true;
 }
@@ -313,6 +360,7 @@ void D3D12Fsr3::ShutdownUpscaling() {
   device_ = nullptr;
   if (availability_ == Availability::kUpscalingAvailable) {
     availability_ = Availability::kScaffoldOnly;
+    SetFsr3GlobalState(Fsr3GlobalState::kRuntimeOnly);
   }
 }
 

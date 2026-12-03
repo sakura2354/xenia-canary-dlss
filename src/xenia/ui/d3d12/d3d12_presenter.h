@@ -27,6 +27,7 @@ namespace xe {
 namespace ui {
 namespace d3d12 {
 
+
 class D3D12UIDrawContext final : public UIDrawContext {
  public:
   D3D12UIDrawContext(Presenter& presenter, uint32_t render_target_width,

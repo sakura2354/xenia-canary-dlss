@@ -33,6 +33,30 @@ namespace xe {
 namespace ui {
 namespace d3d12 {
 
+// Process-wide snapshot of the FSR3 state, so the emulator UI can show it
+// without having a presenter at hand. Updated by D3D12Fsr3 as it probes the
+// runtime and creates its context.
+enum class Fsr3GlobalState {
+  // Not probed yet.
+  kUnknown,
+  // Runtime DLLs absent, or context creation failed.
+  kUnavailable,
+  // Runtime present but no upscaling context yet (needs the first frame).
+  kRuntimeOnly,
+  // Upscaling context created and dispatching.
+  kActive,
+};
+
+Fsr3GlobalState GetFsr3GlobalState();
+// One-line human-readable status, safe to call from any thread.
+std::string GetFsr3GlobalStateText();
+void SetFsr3GlobalState(Fsr3GlobalState state);
+
+// Enables or disables the FSR3 guest output path. Off by default; the menu and
+// the --d3d12_fsr3 cvar both drive this single flag.
+bool IsFsr3GuestOutputEnabled();
+void SetFsr3GuestOutputEnabled(bool enabled);
+
 class D3D12Fsr3 {
  public:
   // How much of the pipeline is actually usable on this machine.

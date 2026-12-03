@@ -533,9 +533,11 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
         D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION, guest_output_paint_config);
 
     // FSR3 takes over the whole guest-output scaling chain when it's active:
-    // the intermediate effect loop is bypassed entirely.
+    // the intermediate effect loop is bypassed entirely. The mode itself is
+    // toggled from the GPU menu (see SetFsr3GuestOutputEnabled).
     bool fsr3_handled = false;
-    if (cvars::d3d12_fsr3 && fsr3_probed_ && fsr3_.is_runtime_loaded()) {
+    if (IsFsr3GuestOutputEnabled() && fsr3_probed_ &&
+        fsr3_.is_runtime_loaded()) {
       fsr3_handled = TryPaintGuestOutputWithFsr3(
           command_list, device, guest_output_resource.Get(),
           guest_output_properties, guest_output_flow.output_x,
@@ -1363,11 +1365,17 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
 
   ID3D12Device* device = provider_.GetDevice();
 
-  // Probe the optional AMD FidelityFX (FSR3) runtime once. Failure is not an
-  // error - the emulator simply presents the guest output with its own effects.
-  if (cvars::d3d12_fsr3 && fsr3_.LoadRuntime()) {
+  // Probe the optional AMD FidelityFX (FSR3) runtime once, unconditionally, so
+  // the GPU menu can report whether it's available. Failure is not an error -
+  // the emulator simply presents the guest output with its own effects.
+  fsr3_.LoadRuntime();
+  if (fsr3_.is_runtime_loaded()) {
     fsr3_.LogAvailableVersions();
     XELOGI("D3D12Presenter: {}", fsr3_.GetStatusText());
+    // The cvar is the startup default; the menu takes over from here.
+    if (cvars::d3d12_fsr3) {
+      SetFsr3GuestOutputEnabled(true);
+    }
   }
   fsr3_probed_ = true;
 
