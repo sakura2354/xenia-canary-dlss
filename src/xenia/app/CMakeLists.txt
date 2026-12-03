@@ -122,3 +122,26 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 xe_target_defaults(xenia-app)
+
+# AMD FidelityFX (FSR3) runtime, when vendored.
+#
+# These are signed redistributable binaries from the AMD FSR SDK. They are not
+# required for the emulator to run - D3D12Fsr3 probes for them at startup and
+# simply reports FSR3 as unavailable when they're absent - but without them the
+# GPU menu's FSR3 toggle can never become active, so they're copied next to the
+# executable when present.
+if(WIN32)
+  set(_fsr3_runtime_dir
+      "${PROJECT_SOURCE_DIR}/third_party/FidelityFX-SDK/runtime")
+  if(EXISTS "${_fsr3_runtime_dir}/amd_fidelityfx_loader_dx12.dll")
+    add_custom_command(TARGET xenia-app POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_fsr3_runtime_dir}/amd_fidelityfx_loader_dx12.dll"
+        "$<TARGET_FILE_DIR:xenia-app>/amd_fidelityfx_loader_dx12.dll"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_fsr3_runtime_dir}/amd_fidelityfx_upscaler_dx12.dll"
+        "$<TARGET_FILE_DIR:xenia-app>/amd_fidelityfx_upscaler_dx12.dll"
+      COMMENT "Copying the AMD FidelityFX (FSR3) runtime next to xenia_canary.exe"
+      VERBATIM)
+  endif()
+endif()
