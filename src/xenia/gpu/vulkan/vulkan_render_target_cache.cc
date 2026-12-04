@@ -1875,6 +1875,66 @@ VkFormat VulkanRenderTargetCache::GetDepthVulkanFormat(
   return VK_FORMAT_D32_SFLOAT_S8_UINT;
 }
 
+VkImage VulkanRenderTargetCache::GetLastUpdateHostDepthImage(
+    uint32_t* width_out, uint32_t* height_out, uint32_t* format_out) const {
+  if (width_out) {
+    *width_out = 0;
+  }
+  if (height_out) {
+    *height_out = 0;
+  }
+  if (format_out) {
+    *format_out = 0;
+  }
+  // Only host render targets own a real depth image; the pixel shader interlock
+  // path computes depth in shader, and there is nothing to hand out.
+  if (GetPath() != Path::kHostRenderTargets) {
+    return VK_NULL_HANDLE;
+  }
+  RenderTarget* const* accumulated = last_update_accumulated_render_targets();
+  if (accumulated == nullptr) {
+    return VK_NULL_HANDLE;
+  }
+  const RenderTarget* render_target = accumulated[0];
+  if (render_target == nullptr || !render_target->key().is_depth) {
+    return VK_NULL_HANDLE;
+  }
+  const VulkanRenderTarget* vulkan_render_target =
+      static_cast<const VulkanRenderTarget*>(render_target);
+  VkImage image = vulkan_render_target->image();
+  if (image == VK_NULL_HANDLE) {
+    return VK_NULL_HANDLE;
+  }
+  if (width_out) {
+    *width_out = render_target->key().GetWidth();
+  }
+  if (height_out) {
+    *height_out = render_target->height();
+  }
+  if (format_out) {
+    *format_out = uint32_t(
+        GetDepthVulkanFormat(render_target->key().GetDepthFormat()));
+  }
+  return image;
+}
+
+void* VulkanRenderTargetCache::GetLastUpdateHostDepthHandle(
+    uint32_t* width_out, uint32_t* height_out, uint32_t* format_out) const {
+  // The generic handle is only meaningful on the D3D12 backend, where the depth
+  // target is an ID3D12Resource. Vulkan consumers use
+  // GetLastUpdateHostDepthImage instead.
+  if (width_out) {
+    *width_out = 0;
+  }
+  if (height_out) {
+    *height_out = 0;
+  }
+  if (format_out) {
+    *format_out = 0;
+  }
+  return nullptr;
+}
+
 VkFormat VulkanRenderTargetCache::GetColorVulkanFormat(
     xenos::ColorRenderTargetFormat format) const {
   switch (format) {

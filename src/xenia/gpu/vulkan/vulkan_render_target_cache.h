@@ -211,6 +211,18 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       xenos::ColorRenderTargetFormat format,
       bool* is_integer_out = nullptr) const;
 
+  // Exposes the depth image of the most recent draw to host-side consumers (the
+  // FSR3 upscaler needs scene depth). See
+  // RenderTargetCache::GetLastUpdateHostDepthHandle for the lifetime rules -
+  // the image is borrowed and only valid for the current frame.
+  void* GetLastUpdateHostDepthHandle(uint32_t* width_out, uint32_t* height_out,
+                                     uint32_t* format_out) const override;
+  // The Vulkan image of the same depth target. VkImage is a non-dispatchable
+  // handle, so it can't travel through the void* handle above.
+  VkImage GetLastUpdateHostDepthImage(uint32_t* width_out,
+                                      uint32_t* height_out,
+                                      uint32_t* format_out) const;
+
  protected:
   bool IsGammaFormatHostStorageSeparate() const override;
 
