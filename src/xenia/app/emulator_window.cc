@@ -904,6 +904,9 @@ bool EmulatorWindow::Initialize() {
         MenuItem::Type::kString, "AMD FSR3 &Upscaling", "",
         std::bind(&EmulatorWindow::ToggleFsr3, this)));
     gpu_menu->AddChild(MenuItem::Create(
+        MenuItem::Type::kString, "FSR3 &Settings...", "",
+        std::bind(&EmulatorWindow::ToggleFsr3ConfigDialog, this)));
+    gpu_menu->AddChild(MenuItem::Create(
         MenuItem::Type::kString, "FSR3 &Status", "",
         std::bind(&EmulatorWindow::ShowFsr3Status, this)));
   }
@@ -1772,6 +1775,92 @@ void EmulatorWindow::SetFullscreen(bool fullscreen_) {
 void EmulatorWindow::ToggleFullscreen() {
   SetFullscreen(!window_->IsFullscreen());
 }
+
+#if XE_PLATFORM_WIN32
+
+void EmulatorWindow::ToggleFsr3ConfigDialog() {
+  if (!fsr3_config_dialog_) {
+    fsr3_config_dialog_ =
+        std::make_unique<Fsr3ConfigDialog>(imgui_drawer_.get(), *this);
+  } else {
+    if (fsr3_config_dialog_->IsClosing()) {
+      fsr3_config_dialog_.release();
+    } else {
+      fsr3_config_dialog_.reset();
+    }
+  }
+}
+
+void EmulatorWindow::Fsr3ConfigDialog::OnDraw(ImGuiIO& io) {
+  ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowSize(ImVec2(20, 20), ImGuiCond_FirstUseEver);
+  ImGui::SetNextWindowBgAlpha(0.6f);
+  bool dialog_open = true;
+  if (!ImGui::Begin("FSR3 Upscaling", &dialog_open,
+                    ImGuiWindowFlags_NoCollapse |
+                        ImGuiWindowFlags_AlwaysAutoResize |
+                        ImGuiWindowFlags_HorizontalScrollbar)) {
+    ImGui::End();
+    Close();
+    return;
+  }
+
+  const std::string status = ui::d3d12::GetFsr3GlobalStateText();
+  ImGui::TextUnformatted(status.c_str());
+  ImGui::Spacing();
+
+  bool enabled = ui::d3d12::IsFsr3GuestOutputEnabled();
+  if (ImGui::Checkbox("Enable FSR3 upscaling", &enabled)) {
+    ui::d3d12::SetFsr3GuestOutputEnabled(enabled);
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "The window must be larger than the guest's render resolution for "
+        "there to be anything to upscale.");
+  }
+
+  const bool available =
+      ui::d3d12::GetFsr3GlobalState() != ui::d3d12::Fsr3GlobalState::kUnavailable;
+  ImGui::BeginDisabled(!available);
+  ui::d3d12::Fsr3Settings settings = ui::d3d12::GetFsr3Settings();
+  bool settings_changed = false;
+  if (ImGui::SliderFloat("Sharpness", &settings.sharpness, 0.0f, 1.0f,
+                         "%.2f")) {
+    settings_changed = true;
+  }
+  if (ImGui::Checkbox("Reset temporal history every frame",
+                      &settings.reset_every_frame)) {
+    settings_changed = true;
+  }
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Xenia cannot supply motion vectors, so accumulated history smears "
+        "objects that move independently of the camera. Resetting each frame "
+        "keeps the output purely spatial.");
+  }
+  if (settings_changed) {
+    ui::d3d12::SetFsr3Settings(settings);
+  }
+  ImGui::EndDisabled();
+
+  ImGui::Spacing();
+  ImGui::Separator();
+  ImGui::TextWrapped(
+      "FSR3 runs on the AMD FidelityFX runtime shipped next to "
+      "xenia_canary.exe. Without motion vectors and camera matrices only "
+      "spatial upscaling with optional temporal accumulation is possible.");
+
+  ImGui::End();
+  if (!dialog_open) {
+    Close();
+  }
+}
+
+#else  // XE_PLATFORM_WIN32
+
+void EmulatorWindow::ToggleFsr3ConfigDialog() {}
+
+#endif  // XE_PLATFORM_WIN32
 
 void EmulatorWindow::ToggleDisplayConfigDialog() {
   if (!display_config_dialog_) {

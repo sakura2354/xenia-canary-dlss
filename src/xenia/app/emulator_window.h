@@ -223,6 +223,21 @@ class EmulatorWindow {
     EmulatorWindow& emulator_window_;
   };
 
+  // AMD FidelityFX (FSR3) upscaling settings. Windows/D3D12 only; on other
+  // configurations the dialog explains that it's unavailable.
+  class Fsr3ConfigDialog final : public ui::ImGuiDialog {
+   public:
+    Fsr3ConfigDialog(ui::ImGuiDrawer* imgui_drawer,
+                     EmulatorWindow& emulator_window)
+        : ui::ImGuiDialog(imgui_drawer), emulator_window_(emulator_window) {}
+
+   protected:
+    void OnDraw(ImGuiIO& io) override;
+
+   private:
+    EmulatorWindow& emulator_window_;
+  };
+
   class XMPConfigDialog final : public ui::ImGuiDialog {
    public:
     XMPConfigDialog(ui::ImGuiDrawer* imgui_drawer,
@@ -280,6 +295,7 @@ class EmulatorWindow {
   void ToggleFsr3();
   void ShowFsr3Status();
   void ToggleDisplayConfigDialog();
+  void ToggleFsr3ConfigDialog();
   void ToggleControllerVibration();
   void ShowCompatibility();
   void ShowFAQ();
@@ -326,6 +342,7 @@ class EmulatorWindow {
   std::atomic<bool> frame_rate_update_pending_ = false;
 
   std::unique_ptr<DisplayConfigDialog> display_config_dialog_;
+  std::unique_ptr<Fsr3ConfigDialog> fsr3_config_dialog_;
   std::unique_ptr<ConsoleSettingsDialog> console_settings_dialog_;
   std::unique_ptr<ContentListDialog> content_list_dialog_;
   // Storing pointers and toggling dialog state is useful for broadcasting

@@ -63,6 +63,20 @@ void SetFsr3GuestOutputEnabled(bool enabled);
 void SetFsr3LastRefusal(const std::string& reason);
 std::string GetFsr3LastRefusal();
 
+// User-tunable settings, driven by the configuration dialog. All are plain
+// atomics so the presentation thread can read them without locking.
+struct Fsr3Settings {
+  // Strength of the sharpening pass applied after the upscale, 0...1.
+  float sharpness = 0.2f;
+  // Whether the temporal history is reset every frame. Turning this off is the
+  // default because, without motion vectors, accumulation can smear; enabling
+  // the reset makes the output purely spatial (comparable to FSR1).
+  bool reset_every_frame = true;
+};
+
+Fsr3Settings GetFsr3Settings();
+void SetFsr3Settings(const Fsr3Settings& settings);
+
 class D3D12Fsr3 {
  public:
   // How much of the pipeline is actually usable on this machine.

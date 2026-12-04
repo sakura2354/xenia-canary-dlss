@@ -9,6 +9,7 @@
 
 #include "xenia/ui/d3d12/d3d12_fsr3.h"
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -60,7 +61,26 @@ std::atomic<bool> g_fsr3_guest_output_enabled{false};
 std::mutex g_fsr3_last_refusal_mutex;
 std::string g_fsr3_last_refusal;
 
+// User-tunable settings from the configuration dialog.
+std::atomic<float> g_fsr3_sharpness{0.2f};
+std::atomic<bool> g_fsr3_reset_every_frame{true};
+
 }  // namespace
+
+Fsr3Settings GetFsr3Settings() {
+  Fsr3Settings settings;
+  settings.sharpness = g_fsr3_sharpness.load(std::memory_order_relaxed);
+  settings.reset_every_frame =
+      g_fsr3_reset_every_frame.load(std::memory_order_relaxed);
+  return settings;
+}
+
+void SetFsr3Settings(const Fsr3Settings& settings) {
+  g_fsr3_sharpness.store(std::min(1.0f, std::max(0.0f, settings.sharpness)),
+                         std::memory_order_relaxed);
+  g_fsr3_reset_every_frame.store(settings.reset_every_frame,
+                                 std::memory_order_relaxed);
+}
 
 void SetFsr3LastRefusal(const std::string& reason) {
   std::lock_guard<std::mutex> lock(g_fsr3_last_refusal_mutex);
@@ -457,10 +477,14 @@ bool D3D12Fsr3::DispatchUpscale(
   dispatch_desc.upscaleSize.width = upscale_width;
   dispatch_desc.upscaleSize.height = upscale_height;
   dispatch_desc.enableSharpening = true;
-  dispatch_desc.sharpness = 0.2f;
+  dispatch_desc.sharpness = GetFsr3Settings().sharpness;
   dispatch_desc.frameTimeDelta = frame_time_ms;
   dispatch_desc.preExposure = 1.0f;
-  dispatch_desc.reset = reset || upscale_reset_pending_;
+  // With no motion vectors, letting history accumulate smears anything that
+  // moves independently of the camera. The dialog exposes this so the
+  // accumulation can be turned on deliberately.
+  dispatch_desc.reset =
+      reset || upscale_reset_pending_ || GetFsr3Settings().reset_every_frame;
   // No camera matrices are available at the guest output stage. FSR3 uses these
   // for its depth-relative disocclusion heuristics; neutral values keep the
   // temporal pass working without them.
