@@ -66,7 +66,7 @@ jobs:
           }
           # The FSR3 runtime is copied next to the executable by CMake; it has
           # to ship with it or the GPU menu toggle can never become active.
-          foreach ($dll in @("amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll")) {
+          foreach ($dll in @("amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll")) {
             $dllPath = "build\bin\Windows\Release\$dll"
             if (-not (Test-Path $dllPath)) {
               echo "::error:: Missing FSR3 runtime: $dll"
@@ -78,6 +78,8 @@ jobs:
           7z a $path .\build\bin\Windows\Release\xenia_canary.exe `
             .\build\bin\Windows\Release\amd_fidelityfx_loader_dx12.dll `
             .\build\bin\Windows\Release\amd_fidelityfx_upscaler_dx12.dll `
+            .\build\bin\Windows\Release\amd_fidelityfx_loader_vk.dll `
+            .\build\bin\Windows\Release\amd_fidelityfx_upscaler_vk.dll `
             LICENSE -mx9 -bb3
           echo "path=$path" >> $env:GITHUB_OUTPUT
 

@@ -141,7 +141,19 @@ if(WIN32)
       COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${_fsr3_runtime_dir}/amd_fidelityfx_upscaler_dx12.dll"
         "$<TARGET_FILE_DIR:xenia-app>/amd_fidelityfx_upscaler_dx12.dll"
-      COMMENT "Copying the AMD FidelityFX (FSR3) runtime next to xenia_canary.exe"
+      COMMENT "Copying the AMD FidelityFX (FSR3) Direct3D 12 runtime next to xenia_canary.exe"
+      VERBATIM)
+  endif()
+  # The Vulkan runtime is a separate set of binaries.
+  if(EXISTS "${_fsr3_runtime_dir}/amd_fidelityfx_loader_vk.dll")
+    add_custom_command(TARGET xenia-app POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_fsr3_runtime_dir}/amd_fidelityfx_loader_vk.dll"
+        "$<TARGET_FILE_DIR:xenia-app>/amd_fidelityfx_loader_vk.dll"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${_fsr3_runtime_dir}/amd_fidelityfx_upscaler_vk.dll"
+        "$<TARGET_FILE_DIR:xenia-app>/amd_fidelityfx_upscaler_vk.dll"
+      COMMENT "Copying the AMD FidelityFX (FSR3) Vulkan runtime next to xenia_canary.exe"
       VERBATIM)
   endif()
 endif()
