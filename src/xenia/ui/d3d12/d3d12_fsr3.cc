@@ -65,23 +65,8 @@ std::string g_fsr3_last_refusal;
 std::atomic<float> g_fsr3_sharpness{0.2f};
 std::atomic<bool> g_fsr3_reset_every_frame{true};
 
-// Frame generation request, plus whether it actually came up.
-std::atomic<bool> g_fsr3_frame_generation_requested{false};
-std::atomic<bool> g_fsr3_frame_generation_active{false};
-
 }  // namespace
 
-bool IsFsr3FrameGenerationEnabled() {
-  return g_fsr3_frame_generation_requested.load(std::memory_order_relaxed);
-}
-
-void SetFsr3FrameGenerationEnabled(bool enabled) {
-  g_fsr3_frame_generation_requested.store(enabled, std::memory_order_relaxed);
-}
-
-bool IsFsr3FrameGenerationActive() {
-  return g_fsr3_frame_generation_active.load(std::memory_order_relaxed);
-}
 
 Fsr3Settings GetFsr3Settings() {
   Fsr3Settings settings;

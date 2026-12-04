@@ -897,18 +897,12 @@ bool EmulatorWindow::Initialize() {
   }
   gpu_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
   {
-    // AMD FidelityFX (FSR3) guest output upscaling. The runtime DLLs are not
-    // bundled, so the item is always present but reports its state when they're
-    // missing.
+    // AMD FidelityFX (FSR3) guest output upscaling. A single dialog holds the
+    // toggle, the settings and the status, so the menu doesn't get three
+    // entries that all lead to the same feature.
     gpu_menu->AddChild(MenuItem::Create(
-        MenuItem::Type::kString, "AMD FSR3 &Upscaling", "",
-        std::bind(&EmulatorWindow::ToggleFsr3, this)));
-    gpu_menu->AddChild(MenuItem::Create(
-        MenuItem::Type::kString, "FSR3 &Settings...", "",
+        MenuItem::Type::kString, "AMD FSR3 &Upscaling...", "",
         std::bind(&EmulatorWindow::ToggleFsr3ConfigDialog, this)));
-    gpu_menu->AddChild(MenuItem::Create(
-        MenuItem::Type::kString, "FSR3 &Status", "",
-        std::bind(&EmulatorWindow::ShowFsr3Status, this)));
   }
   main_menu->AddChild(std::move(gpu_menu));
 
@@ -1716,49 +1710,6 @@ void EmulatorWindow::GpuClearCaches() {
   emulator()->graphics_system()->ClearCaches();
 }
 
-#if XE_PLATFORM_WIN32
-
-void EmulatorWindow::ToggleFsr3() {
-  // Only meaningful on top of the D3D12 backend; the FSR3 path lives in the
-  // D3D12 presenter. On other backends the state simply stays unavailable.
-  const bool new_enabled = !ui::d3d12::IsFsr3GuestOutputEnabled();
-  ui::d3d12::SetFsr3GuestOutputEnabled(new_enabled);
-
-  if (!new_enabled) {
-    ShowFsr3Status();
-    return;
-  }
-
-  // Turning it on without the runtime present would silently do nothing, so
-  // say why instead of leaving the user guessing.
-  const ui::d3d12::Fsr3GlobalState state = ui::d3d12::GetFsr3GlobalState();
-  if (state == ui::d3d12::Fsr3GlobalState::kUnknown ||
-      state == ui::d3d12::Fsr3GlobalState::kUnavailable) {
-    ui::d3d12::SetFsr3GuestOutputEnabled(false);
-  }
-  ShowFsr3Status();
-}
-
-void EmulatorWindow::ShowFsr3Status() {
-  const std::string status = ui::d3d12::GetFsr3GlobalStateText();
-  const bool enabled = ui::d3d12::IsFsr3GuestOutputEnabled();
-  XELOGI("FSR3: {} (guest output {})", status,
-         enabled ? "through FSR3" : "through the built-in effects");
-
-  std::string title = enabled ? "FSR3 enabled" : "FSR3 disabled";
-  std::string description = status;
-  app_context_.CallInUIThread([this, title, description]() {
-    new xe::ui::HostNotificationWindow(imgui_drawer(), title, description, 0);
-  });
-}
-
-#else  // XE_PLATFORM_WIN32
-
-void EmulatorWindow::ToggleFsr3() {}
-void EmulatorWindow::ShowFsr3Status() {}
-
-#endif  // XE_PLATFORM_WIN32
-
 void EmulatorWindow::SetFullscreen(bool fullscreen_) {
   if (window_->IsFullscreen() == fullscreen_) {
     return;
@@ -1842,36 +1793,6 @@ void EmulatorWindow::Fsr3ConfigDialog::OnDraw(ImGuiIO& io) {
     ui::d3d12::SetFsr3Settings(settings);
   }
   ImGui::EndDisabled();
-
-  ImGui::Spacing();
-  ImGui::Separator();
-  ImGui::TextUnformatted("Frame generation");
-  bool frame_generation = ui::d3d12::IsFsr3FrameGenerationEnabled();
-  ImGui::BeginDisabled(!available);
-  if (ImGui::Checkbox("Generate interpolated frames (experimental)",
-                      &frame_generation)) {
-    ui::d3d12::SetFsr3FrameGenerationEnabled(frame_generation);
-  }
-  ImGui::EndDisabled();
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip(
-        "Interpolation needs motion vectors to describe what moved where. "
-        "Xenia has none, so generated frames are a best-effort guess and can "
-        "look wrong on anything that moves relative to the camera.");
-  }
-  if (frame_generation && !ui::d3d12::IsFsr3FrameGenerationActive()) {
-    ImGui::TextWrapped(
-        "Requested, but not active yet. Frame generation replaces the swap "
-        "chain and needs the FidelityFX runtime plus a fresh presentation "
-        "surface.");
-  }
-
-  ImGui::Spacing();
-  ImGui::Separator();
-  ImGui::TextWrapped(
-      "FSR3 runs on the AMD FidelityFX runtime shipped next to "
-      "xenia_canary.exe. Without motion vectors and camera matrices only "
-      "spatial upscaling with optional temporal accumulation is possible.");
 
   ImGui::End();
   if (!dialog_open) {
