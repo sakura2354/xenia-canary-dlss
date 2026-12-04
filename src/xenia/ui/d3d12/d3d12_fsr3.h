@@ -77,6 +77,15 @@ struct Fsr3Settings {
 Fsr3Settings GetFsr3Settings();
 void SetFsr3Settings(const Fsr3Settings& settings);
 
+// Frame generation (FRAME INTERPOLATION). Off by default, and separate from the
+// upscaler because it replaces the swap chain.
+//
+// Availability is checked at runtime: the feature needs a working FG context,
+// which in turn needs the runtime DLLs plus a swap chain it can wrap.
+bool IsFsr3FrameGenerationEnabled();
+void SetFsr3FrameGenerationEnabled(bool enabled);
+bool IsFsr3FrameGenerationActive();
+
 class D3D12Fsr3 {
  public:
   // How much of the pipeline is actually usable on this machine.

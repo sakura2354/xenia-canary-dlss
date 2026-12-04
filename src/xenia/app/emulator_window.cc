@@ -1845,6 +1845,29 @@ void EmulatorWindow::Fsr3ConfigDialog::OnDraw(ImGuiIO& io) {
 
   ImGui::Spacing();
   ImGui::Separator();
+  ImGui::TextUnformatted("Frame generation");
+  bool frame_generation = ui::d3d12::IsFsr3FrameGenerationEnabled();
+  ImGui::BeginDisabled(!available);
+  if (ImGui::Checkbox("Generate interpolated frames (experimental)",
+                      &frame_generation)) {
+    ui::d3d12::SetFsr3FrameGenerationEnabled(frame_generation);
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Interpolation needs motion vectors to describe what moved where. "
+        "Xenia has none, so generated frames are a best-effort guess and can "
+        "look wrong on anything that moves relative to the camera.");
+  }
+  if (frame_generation && !ui::d3d12::IsFsr3FrameGenerationActive()) {
+    ImGui::TextWrapped(
+        "Requested, but not active yet. Frame generation replaces the swap "
+        "chain and needs the FidelityFX runtime plus a fresh presentation "
+        "surface.");
+  }
+
+  ImGui::Spacing();
+  ImGui::Separator();
   ImGui::TextWrapped(
       "FSR3 runs on the AMD FidelityFX runtime shipped next to "
       "xenia_canary.exe. Without motion vectors and camera matrices only "
