@@ -12,7 +12,15 @@
 
 #include <cstdint>
 
-#include <vulkan/vulkan.h>
+#include "xenia/base/platform.h"
+
+// The FSR3 runtime is loaded with the Win32 loader on Windows. On other
+// platforms the module compiles to a stub.
+#if XE_PLATFORM_WIN32
+#include "xenia/base/platform_win.h"
+#endif  // XE_PLATFORM_WIN32
+
+#include "third_party/Vulkan-Headers/include/vulkan/vulkan.h"
 
 // AMD FidelityFX Super Resolution 3 integration for the Vulkan backend.
 //
@@ -79,7 +87,11 @@ class VulkanFsr3 {
  private:
   bool ResolveEntryPoints();
 
+#if XE_PLATFORM_WIN32
   HMODULE module_ = nullptr;
+#else
+  void* module_ = nullptr;
+#endif  // XE_PLATFORM_WIN32
 
   void* upscale_context_ = nullptr;
   VkDevice vulkan_device_ = VK_NULL_HANDLE;

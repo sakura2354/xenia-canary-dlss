@@ -12,12 +12,46 @@
 #include <atomic>
 
 #include "xenia/base/logging.h"
+#include "xenia/base/platform.h"
 
 // AMD FidelityFX API declarations. The Vulkan backend descriptor lives in
-// ffx_api_vk.h, which pulls in <vulkan/vulkan.h> itself.
+// vk/ffx_api_vk.h, which pulls in <vulkan/vulkan.h> itself.
 #include "ffx_api.h"
-#include "ffx_api_vk.h"
 #include "ffx_upscale.h"
+#include "vk/ffx_api_vk.h"
+
+#if !XE_PLATFORM_WIN32
+
+// The FidelityFX runtimes are loaded with the Win32 loader; on other platforms
+// there is nothing to load, so the whole module compiles to a stub.
+
+namespace xe {
+namespace ui {
+namespace vulkan {
+
+VulkanFsr3::~VulkanFsr3() = default;
+bool VulkanFsr3::ResolveEntryPoints() { return false; }
+bool VulkanFsr3::LoadRuntime() { return false; }
+bool VulkanFsr3::InitializeUpscaling(VkDevice, VkPhysicalDevice,
+                                     PFN_vkGetDeviceProcAddr, uint32_t,
+                                     uint32_t, uint32_t, uint32_t) {
+  return false;
+}
+void VulkanFsr3::ShutdownUpscaling() {}
+bool VulkanFsr3::DispatchUpscale(VkCommandBuffer, VkImage, VkImage, VkImage,
+                                 VkImage, uint32_t, uint32_t, uint32_t,
+                                 uint32_t, float, float, float, bool) {
+  return false;
+}
+const char* VulkanFsr3::GetStatusText() const {
+  return "FSR3 (Vulkan): unavailable on this platform";
+}
+
+}  // namespace vulkan
+}  // namespace ui
+}  // namespace xe
+
+#else  // XE_PLATFORM_WIN32
 
 namespace xe {
 namespace ui {
@@ -275,3 +309,5 @@ const char* VulkanFsr3::GetStatusText() const {
 }  // namespace vulkan
 }  // namespace ui
 }  // namespace xe
+
+#endif  // XE_PLATFORM_WIN32
