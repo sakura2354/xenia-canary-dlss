@@ -1494,9 +1494,10 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
   Fsr3LogRefusalOnce(fmt::format(
       "upscaling {}x{} -> {}x{} at offset {}x{}", render_width, render_height,
       upscale_width, upscale_height, output_x, output_y));
-  // The rest of PaintAndPresentImpl expects the back buffer to be in RTV state
-  // when it draws the cursor / UI overlays, and transitions it to PRESENT at
-  // the end.
+  // The rest of PaintAndPresentImpl expects the back buffer to be in RTV state,
+  // with the render target actually bound, when it draws the cursor and the UI
+  // overlays - the UI drawer only rebinds when back_buffer_bound is false, so
+  // the binding has to be established here rather than merely asserted.
   {
     D3D12_RESOURCE_BARRIER barrier_copy_dest_to_rtv = {};
     barrier_copy_dest_to_rtv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -1509,6 +1510,7 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
         D3D12_RESOURCE_STATE_RENDER_TARGET;
     command_list->ResourceBarrier(1, &barrier_copy_dest_to_rtv);
   }
+  command_list->OMSetRenderTargets(1, &back_buffer_rtv, false, nullptr);
   back_buffer_bound = true;
   return true;
 }
