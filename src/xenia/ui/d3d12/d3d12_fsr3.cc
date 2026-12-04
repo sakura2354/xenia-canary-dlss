@@ -76,8 +76,14 @@ Fsr3Settings GetFsr3Settings() {
 }
 
 void SetFsr3Settings(const Fsr3Settings& settings) {
-  g_fsr3_sharpness.store(std::min(1.0f, std::max(0.0f, settings.sharpness)),
-                         std::memory_order_relaxed);
+  // Parenthesised so the Windows min/max macros can't break std::min/std::max.
+  float sharpness = settings.sharpness;
+  if (sharpness < 0.0f) {
+    sharpness = 0.0f;
+  } else if (sharpness > 1.0f) {
+    sharpness = 1.0f;
+  }
+  g_fsr3_sharpness.store(sharpness, std::memory_order_relaxed);
   g_fsr3_reset_every_frame.store(settings.reset_every_frame,
                                  std::memory_order_relaxed);
 }
