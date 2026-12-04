@@ -68,9 +68,13 @@ std::string GetFsr3LastRefusal();
 struct Fsr3Settings {
   // Strength of the sharpening pass applied after the upscale, 0...1.
   float sharpness = 0.2f;
-  // Whether the temporal history is reset every frame. Turning this off is the
-  // default because, without motion vectors, accumulation can smear; enabling
-  // the reset makes the output purely spatial (comparable to FSR1).
+  // Whether the temporal history is reset every frame. On by default because,
+  // without motion vectors, accumulation smears objects that move
+  // independently of the camera.
+  //
+  // While this is on, the dispatch must not apply jitter: a sub-pixel offset
+  // only pays off when the previous frame is kept and re-projected. Jittering
+  // with no history just blurs the image permanently.
   bool reset_every_frame = true;
 };
 

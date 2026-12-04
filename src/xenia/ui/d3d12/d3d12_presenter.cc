@@ -1309,16 +1309,16 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
     command_list->ResourceBarrier(2, barriers);
   }
 
-  // Jitter: FSR3 accumulates history at sub-pixel offsets. A simple Halton
-  // sequence is enough here since there is no per-object motion to cancel
-  // against.
+  // Jitter exists to move the sampling grid between frames so that several
+  // frames can be accumulated into one. It is only meaningful while history is
+  // kept: with the per-frame reset the previous frame is discarded, so a
+  // sub-pixel offset would simply blur every frame and never be corrected.
+  const ui::d3d12::Fsr3Settings fsr3_settings = ui::d3d12::GetFsr3Settings();
+  const bool use_jitter = !fsr3_settings.reset_every_frame;
   static constexpr int kPhaseCount = 8;
-  uint32_t phase = uint32_t(paint_context_.fsr3_output_width +
-                            paint_context_.fsr3_output_height) +
-                   uint32_t(paint_context_.paint_completion_timeline
+  uint32_t phase = uint32_t(paint_context_.paint_completion_timeline
                                 ->GetUpcomingSubmission() %
                             kPhaseCount);
-  phase %= kPhaseCount;
   auto halton = [](uint32_t index, uint32_t base) {
     float f = 1.0f;
     float result = 0.0f;
@@ -1330,8 +1330,8 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
     }
     return result;
   };
-  const float jitter_x = (halton(phase + 1, 2) - 0.5f);
-  const float jitter_y = (halton(phase + 1, 3) - 0.5f);
+  const float jitter_x = use_jitter ? (halton(phase + 1, 2) - 0.5f) : 0.0f;
+  const float jitter_y = use_jitter ? (halton(phase + 1, 3) - 0.5f) : 0.0f;
 
   // Scene depth published by the emulation thread for this frame, if any. Only
   // used when it matches the guest output size; otherwise the stand-in depth is
