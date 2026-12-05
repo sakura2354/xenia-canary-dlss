@@ -2254,11 +2254,19 @@ bool VulkanPresenter::TryRunFsr3Upscale(
     return false;
   }
   if (!fsr3_.is_upscaling_ready()) {
-    const VulkanDevice::Functions& dfn_init = vulkan_device_->functions();
+    // FSR3 wants the device-level proc address resolver; the instance one is
+    // what Xenia keeps, and it can resolve device entry points too.
+    PFN_vkGetDeviceProcAddr get_device_proc_addr =
+        reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+            vulkan_device_->vulkan_instance()
+                ->functions()
+                .vkGetInstanceProcAddr(
+                    vulkan_device_->vulkan_instance()->instance(),
+                    "vkGetDeviceProcAddr"));
     if (!fsr3_.InitializeUpscaling(
             vulkan_device_->device(), vulkan_device_->physical_device(),
-            dfn_init.vkGetDeviceProcAddr, render_width, render_height,
-            upscale_width, upscale_height)) {
+            get_device_proc_addr, render_width, render_height, upscale_width,
+            upscale_height)) {
       return false;
     }
   }

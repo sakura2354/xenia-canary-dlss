@@ -47,96 +47,9 @@ typedef ffxReturnCode_t (*PfnFfxDispatch)(ffxContext*,
 
 }  // namespace
 
-namespace {
+D3D12Fsr3::D3D12Fsr3() = default;
 
-// Process-wide FSR3 state, read by the emulator menu. Atomic so that the
-// presentation thread can publish it without the UI thread locking anything.
-std::atomic<Fsr3GlobalState> g_fsr3_global_state{Fsr3GlobalState::kUnknown};
-
-// Whether the guest output should be presented through FSR3. Mirrors the
-// --d3d12_fsr3 cvar so the menu can flip it without touching cvar internals.
-std::atomic<bool> g_fsr3_guest_output_enabled{false};
-
-// Last reason the FSR3 path declined to run, for the UI.
-std::mutex g_fsr3_last_refusal_mutex;
-std::string g_fsr3_last_refusal;
-
-// User-tunable settings from the configuration dialog.
-std::atomic<float> g_fsr3_sharpness{0.2f};
-std::atomic<bool> g_fsr3_reset_every_frame{true};
-
-}  // namespace
-
-
-Fsr3Settings GetFsr3Settings() {
-  Fsr3Settings settings;
-  settings.sharpness = g_fsr3_sharpness.load(std::memory_order_relaxed);
-  settings.reset_every_frame =
-      g_fsr3_reset_every_frame.load(std::memory_order_relaxed);
-  return settings;
-}
-
-void SetFsr3Settings(const Fsr3Settings& settings) {
-  // Parenthesised so the Windows min/max macros can't break std::min/std::max.
-  float sharpness = settings.sharpness;
-  if (sharpness < 0.0f) {
-    sharpness = 0.0f;
-  } else if (sharpness > 1.0f) {
-    sharpness = 1.0f;
-  }
-  g_fsr3_sharpness.store(sharpness, std::memory_order_relaxed);
-  g_fsr3_reset_every_frame.store(settings.reset_every_frame,
-                                 std::memory_order_relaxed);
-}
-
-void SetFsr3LastRefusal(const std::string& reason) {
-  std::lock_guard<std::mutex> lock(g_fsr3_last_refusal_mutex);
-  g_fsr3_last_refusal = reason;
-}
-
-std::string GetFsr3LastRefusal() {
-  std::lock_guard<std::mutex> lock(g_fsr3_last_refusal_mutex);
-  return g_fsr3_last_refusal;
-}
-
-bool IsFsr3GuestOutputEnabled() {
-  return g_fsr3_guest_output_enabled.load(std::memory_order_relaxed);
-}
-
-void SetFsr3GuestOutputEnabled(bool enabled) {
-  g_fsr3_guest_output_enabled.store(enabled, std::memory_order_relaxed);
-}
-
-Fsr3GlobalState GetFsr3GlobalState() {
-  return g_fsr3_global_state.load(std::memory_order_relaxed);
-}
-
-void SetFsr3GlobalState(Fsr3GlobalState state) {
-  g_fsr3_global_state.store(state, std::memory_order_relaxed);
-}
-
-std::string GetFsr3GlobalStateText() {
-  std::string refusal = GetFsr3LastRefusal();
-  switch (GetFsr3GlobalState()) {
-    case Fsr3GlobalState::kUnknown:
-      return "FSR3: not probed yet";
-    case Fsr3GlobalState::kUnavailable:
-      return "FSR3: unavailable (runtime DLLs not found next to the "
-             "executable)";
-    case Fsr3GlobalState::kRuntimeOnly:
-      // Explain what is actually blocking instead of leaving it at "waiting".
-      if (!refusal.empty()) {
-        return "FSR3: runtime loaded, but not used - " + refusal;
-      }
-      return "FSR3: runtime loaded, waiting for the first frame";
-    case Fsr3GlobalState::kActive:
-      return "FSR3: active (temporal upscaling, no motion vectors)";
-    default:
-      return "FSR3: unknown";
-  }
-}
-
-D3D12Fsr3::D3D12Fsr3() = default;D3D12Fsr3::~D3D12Fsr3() {
+D3D12Fsr3::~D3D12Fsr3() {
   if (module_ != nullptr) {
     FreeLibrary(module_);
     module_ = nullptr;

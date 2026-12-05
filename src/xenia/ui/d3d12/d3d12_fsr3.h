@@ -16,6 +16,7 @@
 #include <d3d12.h>
 
 #include "xenia/ui/d3d12/d3d12_api.h"
+#include "xenia/ui/fsr3_settings.h"
 
 // AMD FidelityFX Super Resolution 3 integration.
 //
@@ -33,53 +34,8 @@ namespace xe {
 namespace ui {
 namespace d3d12 {
 
-// Process-wide snapshot of the FSR3 state, so the emulator UI can show it
-// without having a presenter at hand. Updated by D3D12Fsr3 as it probes the
-// runtime and creates its context.
-enum class Fsr3GlobalState {
-  // Not probed yet.
-  kUnknown,
-  // Runtime DLLs absent, or context creation failed.
-  kUnavailable,
-  // Runtime present but no upscaling context yet (needs the first frame).
-  kRuntimeOnly,
-  // Upscaling context created and dispatching.
-  kActive,
-};
-
-Fsr3GlobalState GetFsr3GlobalState();
-// One-line human-readable status, safe to call from any thread.
-std::string GetFsr3GlobalStateText();
-void SetFsr3GlobalState(Fsr3GlobalState state);
-
-// Enables or disables the FSR3 guest output path. Off by default; the menu and
-// the --d3d12_fsr3 cvar both drive this single flag.
-bool IsFsr3GuestOutputEnabled();
-void SetFsr3GuestOutputEnabled(bool enabled);
-
-// Why the FSR3 path last declined to run (window too small, letterboxed, ...).
-// Empty when it never refused. Lets the UI explain itself instead of showing a
-// permanently pending state.
-void SetFsr3LastRefusal(const std::string& reason);
-std::string GetFsr3LastRefusal();
-
-// User-tunable settings, driven by the configuration dialog. All are plain
-// atomics so the presentation thread can read them without locking.
-struct Fsr3Settings {
-  // Strength of the sharpening pass applied after the upscale, 0...1.
-  float sharpness = 0.2f;
-  // Whether the temporal history is reset every frame. On by default because,
-  // without motion vectors, accumulation smears objects that move
-  // independently of the camera.
-  //
-  // While this is on, the dispatch must not apply jitter: a sub-pixel offset
-  // only pays off when the previous frame is kept and re-projected. Jittering
-  // with no history just blurs the image permanently.
-  bool reset_every_frame = true;
-};
-
-Fsr3Settings GetFsr3Settings();
-void SetFsr3Settings(const Fsr3Settings& settings);
+// The shared, backend-independent state (toggle, settings, status text) lives
+// in ui/fsr3_settings.h so the Vulkan backend and the emulator UI can use it.
 
 class D3D12Fsr3 {
  public:

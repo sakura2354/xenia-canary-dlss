@@ -13,6 +13,7 @@
 #include <cstdint>
 
 #include "xenia/base/platform.h"
+#include "xenia/ui/fsr3_settings.h"
 
 // The FSR3 runtime is loaded with the Win32 loader on Windows. On other
 // platforms the module compiles to a stub.
