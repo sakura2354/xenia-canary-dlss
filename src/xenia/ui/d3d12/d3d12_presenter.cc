@@ -1313,7 +1313,7 @@ bool D3D12Presenter::TryPaintGuestOutputWithFsr3(
   // frames can be accumulated into one. It is only meaningful while history is
   // kept: with the per-frame reset the previous frame is discarded, so a
   // sub-pixel offset would simply blur every frame and never be corrected.
-  const ui::d3d12::Fsr3Settings fsr3_settings = ui::d3d12::GetFsr3Settings();
+  const Fsr3Settings fsr3_settings = GetFsr3Settings();
   const bool use_jitter = !fsr3_settings.reset_every_frame;
   static constexpr int kPhaseCount = 8;
   uint32_t phase = uint32_t(paint_context_.paint_completion_timeline

@@ -55,6 +55,7 @@
 // The FSR3 guest output path only exists in the Direct3D 12 backend.
 #if XE_PLATFORM_WIN32
 #include "xenia/ui/d3d12/d3d12_fsr3.h"
+#include "xenia/ui/fsr3_settings.h"
 #endif  // XE_PLATFORM_WIN32
 
 #include "version.h"
@@ -1756,13 +1757,13 @@ void EmulatorWindow::Fsr3ConfigDialog::OnDraw(ImGuiIO& io) {
     return;
   }
 
-  const std::string status = ui::d3d12::GetFsr3GlobalStateText();
+  const std::string status = ui::GetFsr3GlobalStateText();
   ImGui::TextUnformatted(status.c_str());
   ImGui::Spacing();
 
-  bool enabled = ui::d3d12::IsFsr3GuestOutputEnabled();
+  bool enabled = ui::IsFsr3GuestOutputEnabled();
   if (ImGui::Checkbox("Enable FSR3 upscaling", &enabled)) {
-    ui::d3d12::SetFsr3GuestOutputEnabled(enabled);
+    ui::SetFsr3GuestOutputEnabled(enabled);
   }
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip(
@@ -1771,9 +1772,9 @@ void EmulatorWindow::Fsr3ConfigDialog::OnDraw(ImGuiIO& io) {
   }
 
   const bool available =
-      ui::d3d12::GetFsr3GlobalState() != ui::d3d12::Fsr3GlobalState::kUnavailable;
+      ui::GetFsr3GlobalState() != ui::Fsr3GlobalState::kUnavailable;
   ImGui::BeginDisabled(!available);
-  ui::d3d12::Fsr3Settings settings = ui::d3d12::GetFsr3Settings();
+  ui::Fsr3Settings settings = ui::GetFsr3Settings();
   bool settings_changed = false;
   if (ImGui::SliderFloat("Sharpness", &settings.sharpness, 0.0f, 1.0f,
                          "%.2f")) {
@@ -1790,7 +1791,7 @@ void EmulatorWindow::Fsr3ConfigDialog::OnDraw(ImGuiIO& io) {
         "keeps the output purely spatial.");
   }
   if (settings_changed) {
-    ui::d3d12::SetFsr3Settings(settings);
+    ui::SetFsr3Settings(settings);
   }
   ImGui::EndDisabled();
 
