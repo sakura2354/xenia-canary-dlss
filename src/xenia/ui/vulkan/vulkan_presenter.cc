@@ -1538,6 +1538,34 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(
         guest_output_properties, paint_context_.swapchain_extent.width,
         paint_context_.swapchain_extent.height, max_framebuffer_extent.width,
         max_framebuffer_extent.height, guest_output_paint_config);
+
+    // FSR3 takes over the whole scaling chain when it's active: it upscales the
+    // guest output into its own storage image, which the final bilinear pass
+    // then draws into the swapchain. Swapchain images can't be storage images,
+    // so this indirection is required rather than optional.
+    bool fsr3_handled = false;
+    if (IsFsr3GuestOutputEnabled()) {
+      const uint32_t fsr3_upscale_width =
+          guest_output_flow.effect_count
+              ? guest_output_flow
+                    .effect_output_sizes[guest_output_flow.effect_count - 1]
+                    .first
+              : guest_output_properties.frontbuffer_width;
+      const uint32_t fsr3_upscale_height =
+          guest_output_flow.effect_count
+              ? guest_output_flow
+                    .effect_output_sizes[guest_output_flow.effect_count - 1]
+                    .second
+              : guest_output_properties.frontbuffer_height;
+      // The guest output image must be sampleable before the upscale reads it;
+      // it is left in that layout by the refresher.
+      fsr3_handled = TryRunFsr3Upscale(
+          draw_command_buffer, guest_output_properties,
+          guest_output_image->image(), guest_output_image->extent(),
+          fsr3_upscale_width, fsr3_upscale_height,
+          current_paint_submission_index);
+    }
+
     if (guest_output_flow.effect_count) {
       // Store the main target reference to the guest output image so it's not
       // destroyed while it's still potentially in use by main target painting
@@ -1865,7 +1893,12 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(
                   [guest_output_paint_pipeline_layout_index];
 
           PaintContext::GuestOutputDescriptorSet effect_src_descriptor_set;
-          if (i) {
+          if (fsr3_handled) {
+            // The upscaled image replaces the guest output as the source of the
+            // final draw into the swapchain.
+            effect_src_descriptor_set = PaintContext::GuestOutputDescriptorSet(
+                PaintContext::kGuestOutputDescriptorSetFsr3OutputSampled);
+          } else if (i) {
             effect_src_descriptor_set = PaintContext::GuestOutputDescriptorSet(
                 PaintContext::kGuestOutputDescriptorSetIntermediate0Sampled +
                 (i - 1));
@@ -2185,6 +2218,229 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(
       // kNotPresented.
       return PaintResult::kNotPresentedConnectionOutdated;
   }
+}
+
+void VulkanPresenter::DestroyFsr3OutputImage() {
+  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
+  const VkDevice device = vulkan_device_->device();
+  util::DestroyAndNullHandle(dfn.vkDestroyImageView, device,
+                             paint_context_.fsr3_output_view);
+  util::DestroyAndNullHandle(dfn.vkFreeMemory, device,
+                             paint_context_.fsr3_output_memory);
+  util::DestroyAndNullHandle(dfn.vkDestroyImage, device,
+                             paint_context_.fsr3_output_image);
+  paint_context_.fsr3_output_width = 0;
+  paint_context_.fsr3_output_height = 0;
+  fsr3_.SetResetPending();
+}
+
+bool VulkanPresenter::TryRunFsr3Upscale(
+    VkCommandBuffer command_buffer, const GuestOutputProperties& properties,
+    VkImage guest_output_image, const VkExtent2D& guest_output_extent,
+    uint32_t upscale_width, uint32_t upscale_height,
+    uint64_t submission_index) {
+  if (!IsFsr3GuestOutputEnabled() || guest_output_image == VK_NULL_HANDLE) {
+    return false;
+  }
+  const uint32_t render_width = guest_output_extent.width;
+  const uint32_t render_height = guest_output_extent.height;
+  if (!render_width || !render_height || !upscale_width || !upscale_height) {
+    return false;
+  }
+  if (upscale_width < render_width || upscale_height < render_height) {
+    return false;
+  }
+  if (!fsr3_.is_runtime_loaded() && !fsr3_.LoadRuntime()) {
+    return false;
+  }
+  if (!fsr3_.is_upscaling_ready()) {
+    const VulkanDevice::Functions& dfn_init = vulkan_device_->functions();
+    if (!fsr3_.InitializeUpscaling(
+            vulkan_device_->device(), vulkan_device_->physical_device(),
+            dfn_init.vkGetDeviceProcAddr, render_width, render_height,
+            upscale_width, upscale_height)) {
+      return false;
+    }
+  }
+
+  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
+  const VkDevice device = vulkan_device_->device();
+
+  // Destination: a storage image the runtime can write. Swapchain images are
+  // created with VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT only, so they can't be
+  // used directly.
+  if (paint_context_.fsr3_output_image == VK_NULL_HANDLE ||
+      paint_context_.fsr3_output_width != upscale_width ||
+      paint_context_.fsr3_output_height != upscale_height) {
+    paint_context_.completion_timeline.AwaitAllSubmissions();
+    DestroyFsr3OutputImage();
+
+    VkImageCreateInfo image_create_info = {};
+    image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image_create_info.imageType = VK_IMAGE_TYPE_2D;
+    image_create_info.format = paint_context_.swapchain_render_pass_format;
+    image_create_info.extent.width = upscale_width;
+    image_create_info.extent.height = upscale_height;
+    image_create_info.extent.depth = 1;
+    image_create_info.mipLevels = 1;
+    image_create_info.arrayLayers = 1;
+    image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_create_info.usage = VK_IMAGE_USAGE_STORAGE_BIT |
+                              VK_IMAGE_USAGE_SAMPLED_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!util::CreateDedicatedAllocationImage(
+            vulkan_device_, image_create_info, util::MemoryPurpose::kDeviceLocal,
+            paint_context_.fsr3_output_image,
+            paint_context_.fsr3_output_memory)) {
+      XELOGE("VulkanPresenter: Failed to create the FSR3 output image");
+      return false;
+    }
+
+    VkImageViewCreateInfo view_create_info = {};
+    view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view_create_info.image = paint_context_.fsr3_output_image;
+    view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_create_info.format = paint_context_.swapchain_render_pass_format;
+    view_create_info.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
+    view_create_info.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
+    view_create_info.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
+    view_create_info.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
+    view_create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    view_create_info.subresourceRange.baseMipLevel = 0;
+    view_create_info.subresourceRange.levelCount = 1;
+    view_create_info.subresourceRange.baseArrayLayer = 0;
+    view_create_info.subresourceRange.layerCount = 1;
+    if (dfn.vkCreateImageView(device, &view_create_info, nullptr,
+                              &paint_context_.fsr3_output_view) != VK_SUCCESS) {
+      XELOGE("VulkanPresenter: Failed to create the FSR3 output image view");
+      DestroyFsr3OutputImage();
+      return false;
+    }
+
+    paint_context_.fsr3_output_width = upscale_width;
+    paint_context_.fsr3_output_height = upscale_height;
+
+    // Point the dedicated descriptor set at the new image.
+    VkDescriptorImageInfo output_descriptor_image_info = {};
+    output_descriptor_image_info.sampler = VK_NULL_HANDLE;
+    output_descriptor_image_info.imageView = paint_context_.fsr3_output_view;
+    output_descriptor_image_info.imageLayout =
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet output_descriptor_write = {};
+    output_descriptor_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    output_descriptor_write.dstSet = paint_context_.guest_output_descriptor_sets
+        [PaintContext::kGuestOutputDescriptorSetFsr3OutputSampled];
+    output_descriptor_write.dstBinding = 0;
+    output_descriptor_write.dstArrayElement = 0;
+    output_descriptor_write.descriptorCount = 1;
+    output_descriptor_write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    output_descriptor_write.pImageInfo = &output_descriptor_image_info;
+    dfn.vkUpdateDescriptorSets(device, 1, &output_descriptor_write, 0, nullptr);
+
+    fsr3_.SetResetPending();
+  }
+
+  // Depth: only used when the emulation thread published one of the same size.
+  VkImage depth_image = VK_NULL_HANDLE;
+  {
+    GuestDepthForUpscaling guest_depth = GetGuestDepthForUpscaling();
+    if (guest_depth.resource != nullptr && guest_depth.width == render_width &&
+        guest_depth.height == render_height) {
+      depth_image = static_cast<VkImage>(guest_depth.resource);
+    }
+  }
+
+  // Transitions: guest output → sampled, FSR3 output → general for writing.
+  {
+    VkImageMemoryBarrier barriers[2];
+    uint32_t barrier_count = 0;
+    VkImageMemoryBarrier& guest_barrier = barriers[barrier_count++];
+    guest_barrier = {};
+    guest_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    guest_barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    guest_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    guest_barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    guest_barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    guest_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    guest_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    guest_barrier.image = guest_output_image;
+    guest_barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    guest_barrier.subresourceRange.baseMipLevel = 0;
+    guest_barrier.subresourceRange.levelCount = 1;
+    guest_barrier.subresourceRange.baseArrayLayer = 0;
+    guest_barrier.subresourceRange.layerCount = 1;
+
+    VkImageMemoryBarrier& output_barrier = barriers[barrier_count++];
+    output_barrier = {};
+    output_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    output_barrier.srcAccessMask = 0;
+    output_barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    output_barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    output_barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    output_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    output_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    output_barrier.image = paint_context_.fsr3_output_image;
+    output_barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    output_barrier.subresourceRange.baseMipLevel = 0;
+    output_barrier.subresourceRange.levelCount = 1;
+    output_barrier.subresourceRange.baseArrayLayer = 0;
+    output_barrier.subresourceRange.layerCount = 1;
+
+    dfn.vkCmdPipelineBarrier(
+        command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
+        barrier_count, barriers);
+  }
+
+  // Jitter only helps while history is kept - see the D3D12 side.
+  const Fsr3Settings settings = GetFsr3Settings();
+  const bool use_jitter = !settings.reset_every_frame;
+  auto halton = [](uint32_t index, uint32_t base) {
+    float f = 1.0f;
+    float result = 0.0f;
+    uint32_t i = index;
+    while (i > 0) {
+      f /= float(base);
+      result += f * float(i % base);
+      i /= base;
+    }
+    return result;
+  };
+  const uint32_t phase = uint32_t(submission_index % 8);
+  const float jitter_x = use_jitter ? (halton(phase + 1, 2) - 0.5f) : 0.0f;
+  const float jitter_y = use_jitter ? (halton(phase + 1, 3) - 0.5f) : 0.0f;
+
+  bool dispatched = fsr3_.DispatchUpscale(
+      command_buffer, guest_output_image, depth_image, VK_NULL_HANDLE,
+      paint_context_.fsr3_output_image, render_width, render_height,
+      upscale_width, upscale_height, jitter_x, jitter_y, 1000.0f / 60.0f,
+      false);
+
+  // Make the result readable for the guest output pipeline.
+  {
+    VkImageMemoryBarrier barrier = {};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = paint_context_.fsr3_output_image;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.baseMipLevel = 0;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.layerCount = 1;
+    dfn.vkCmdPipelineBarrier(command_buffer,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &barrier);
+  }
+  return dispatched;
 }
 
 bool VulkanPresenter::InitializeSurfaceIndependent() {
