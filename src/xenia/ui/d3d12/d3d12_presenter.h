@@ -295,6 +295,10 @@ class D3D12Presenter final : public Presenter {
     Microsoft::WRL::ComPtr<ID3D12Resource> fsr3_output_texture;
     uint32_t fsr3_output_width = 0;
     uint32_t fsr3_output_height = 0;
+
+    // Whether the swap chain is owned by the frame generation runtime. When it
+    // is, Present() is intercepted and the chain must not be resized directly.
+    bool frame_generation_wrapped = false;
   };
 
   explicit D3D12Presenter(HostGpuLossCallback host_gpu_loss_callback,

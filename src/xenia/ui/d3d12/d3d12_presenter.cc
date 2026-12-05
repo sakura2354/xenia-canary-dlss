@@ -378,6 +378,24 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
           "interface");
       return SurfacePaintConnectResult::kFailure;
     }
+
+    // Frame generation replaces the swap chain with the runtime's proxy, so it
+    // has to be set up right after creation. Only done when the user asked for
+    // it - wrapping changes how present behaves for every frame.
+    if (IsFsr3FrameGenerationEnabled() && fsr3_.is_runtime_loaded()) {
+      Microsoft::WRL::ComPtr<IDXGISwapChain4> swap_chain_4;
+      if (SUCCEEDED(paint_context_.swap_chain.As(&swap_chain_4))) {
+        IDXGISwapChain4* swap_chain_4_raw = swap_chain_4.Get();
+        if (fsr3_.InitializeFrameGeneration(
+                provider_.GetDevice(), provider_.GetDirectQueue(),
+                &swap_chain_4_raw, new_swap_chain_width, new_swap_chain_height,
+                ffxApiGetSurfaceFormatDX12(kSwapChainFormat))) {
+          paint_context_.swap_chain = swap_chain_4_raw;
+          paint_context_.frame_generation_wrapped = true;
+          fsr3_.SetFrameGenerationEnabled(true);
+        }
+      }
+    }
     // From now on, in case of any failure, DestroySwapChain must be called
     // before returning.
     paint_context_.swap_chain_width = new_swap_chain_width;
