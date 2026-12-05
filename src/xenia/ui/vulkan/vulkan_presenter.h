@@ -23,6 +23,7 @@
 #include "xenia/ui/surface.h"
 #include "xenia/ui/vulkan/ui_samplers.h"
 #include "xenia/ui/vulkan/vulkan_device.h"
+#include "xenia/ui/vulkan/vulkan_fsr3.h"
 #include "xenia/ui/vulkan/vulkan_gpu_completion_timeline.h"
 #include "xenia/ui/vulkan/vulkan_instance.h"
 
@@ -333,9 +334,13 @@ class VulkanPresenter final : public Presenter {
           kGuestOutputDescriptorSetGuestOutput0Sampled +
           kGuestOutputMailboxSize,
 
-      kGuestOutputDescriptorSetCount =
+      // Sampling the FSR3 upscaling result when it takes over the final draw.
+      kGuestOutputDescriptorSetFsr3OutputSampled =
           kGuestOutputDescriptorSetIntermediate0Sampled +
           kMaxGuestOutputPaintEffects - 1,
+
+      kGuestOutputDescriptorSetCount =
+          kGuestOutputDescriptorSetFsr3OutputSampled + 1,
     };
 
     struct UISetupCommandBuffer {
@@ -441,6 +446,16 @@ class VulkanPresenter final : public Presenter {
     std::vector<VkImage> swapchain_images;
     std::vector<SwapchainFramebuffer> swapchain_framebuffers;
     std::vector<VkSemaphore> swapchain_image_present_semaphores;
+
+    // FSR3 upscaling destination. Swapchain images are created with
+    // VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT only, so the upscaler writes into this
+    // storage image and the result is then drawn into the swapchain through the
+    // regular guest output pipeline.
+    VkImage fsr3_output_image = VK_NULL_HANDLE;
+    VkDeviceMemory fsr3_output_memory = VK_NULL_HANDLE;
+    VkImageView fsr3_output_view = VK_NULL_HANDLE;
+    uint32_t fsr3_output_width = 0;
+    uint32_t fsr3_output_height = 0;
   };
 
   explicit VulkanPresenter(HostGpuLossCallback host_gpu_loss_callback,
@@ -460,6 +475,20 @@ class VulkanPresenter final : public Presenter {
 
   [[nodiscard]] VkPipeline CreateGuestOutputPaintPipeline(
       GuestOutputPaintEffect effect, VkRenderPass render_pass);
+
+  // Runs the FSR3 upscale for this frame when it's enabled and usable, leaving
+  // the result in paint_context_.fsr3_output_image (in
+  // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL). Returns true when the caller
+  // should bind that image instead of the guest output.
+  bool TryRunFsr3Upscale(VkCommandBuffer command_buffer,
+                         const GuestOutputProperties& properties,
+                         VkImage guest_output_image,
+                         const VkExtent2D& guest_output_extent,
+                         uint32_t upscale_width, uint32_t upscale_height,
+                         uint64_t submission_index);
+  void DestroyFsr3OutputImage();
+
+  VulkanFsr3 fsr3_;
 
   VulkanDevice* vulkan_device_;
   const UISamplers* ui_samplers_;
