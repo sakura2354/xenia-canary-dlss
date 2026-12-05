@@ -278,6 +278,11 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
       return SurfacePaintConnectResult::kSuccessUnchanged;
     }
     paint_context_.AwaitSwapChainUsageCompletion();
+    // A swap chain owned by the frame generation runtime can't be resized
+    // directly - the proxy has its own buffers. Tear it down and recreate.
+    if (paint_context_.frame_generation_wrapped) {
+      paint_context_.DestroySwapChain();
+    }
     // Using the current swap_chain_allows_tearing_ value that's consistent with
     // the creation of the swap chain because ResizeBuffers can't toggle the
     // tearing flag.
@@ -286,6 +291,7 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
       swap_chain_buffer_ref.Reset();
     }
     bool swap_chain_resized =
+        paint_context_.swap_chain &&
         SUCCEEDED(paint_context_.swap_chain->ResizeBuffers(
             0, UINT(new_swap_chain_width), UINT(new_swap_chain_height),
             DXGI_FORMAT_UNKNOWN,
@@ -392,7 +398,9 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
                 D3D12Fsr3::SurfaceFormatForDxgiFormat(uint32_t(kSwapChainFormat)))) {
           paint_context_.swap_chain = swap_chain_4_raw;
           paint_context_.frame_generation_wrapped = true;
+          paint_context_.fsr3_owner = &fsr3_;
           fsr3_.SetFrameGenerationEnabled(true);
+          SetFsr3FrameGenerationActive(true);
         }
       }
     }
@@ -511,6 +519,13 @@ void D3D12Presenter::PaintContext::DestroySwapChain() {
   for (Microsoft::WRL::ComPtr<ID3D12Resource>& swap_chain_buffer_ref :
        swap_chain_buffers) {
     swap_chain_buffer_ref.Reset();
+  }
+  // The frame generation context holds the wrapped swap chain, so it has to go
+  // first. Releasing the proxy swap chain also tears down its pacing threads.
+  if (frame_generation_wrapped) {
+    fsr3_owner->ShutdownFrameGeneration();
+    SetFsr3FrameGenerationActive(false);
+    frame_generation_wrapped = false;
   }
   swap_chain.Reset();
   swap_chain_allows_tearing = false;
@@ -1193,6 +1208,27 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
       D3D12_RESOURCE_STATE_RENDER_TARGET;
   barrier_rtv_to_present.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
   command_list->ResourceBarrier(1, &barrier_rtv_to_present);
+
+  // Frame generation: hand the interpolator this frame's depth and motion
+  // vectors. Without motion vectors it can only blend, so this is recorded but
+  // the result is a best-effort interpolation.
+  if (paint_context_.frame_generation_wrapped &&
+      fsr3_.is_frame_generation_ready()) {
+    ID3D12Resource* frame_generation_depth = nullptr;
+    {
+      GuestDepthForUpscaling guest_depth = GetGuestDepthForUpscaling();
+      if (guest_depth.resource != nullptr) {
+        frame_generation_depth =
+            static_cast<ID3D12Resource*>(guest_depth.resource);
+      }
+    }
+    fsr3_.DispatchFrameGenerationPrepare(
+        command_list, frame_generation_depth, nullptr,
+        paint_context_.swap_chain_width, paint_context_.swap_chain_height, 0.0f,
+        0.0f, 1000.0f / 60.0f,
+        paint_context_.paint_completion_timeline->GetUpcomingSubmission(),
+        false);
+  }
 
   // Execute and present.
   // TODO(Triang3l): Error checking.
