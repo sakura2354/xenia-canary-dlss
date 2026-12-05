@@ -336,8 +336,12 @@ void D3D12Fsr3::ShutdownUpscaling() {
   }
 }
 
-bool D3D12Fsr3::InitializeFrameGeneration(ID3D12Device* device,
-                                          ID3D12CommandQueue* game_queue,
+uint32_t D3D12Fsr3::SurfaceFormatForDxgiFormat(uint32_t dxgi_format) {
+  // The SDK helper is available here; the presenter only needs the number.
+  return ffxApiGetSurfaceFormatDX12(DXGI_FORMAT(dxgi_format));
+}
+
+bool D3D12Fsr3::InitializeFrameGeneration(ID3D12Device* device,                                          ID3D12CommandQueue* game_queue,
                                           IDXGISwapChain4** swap_chain,
                                           uint32_t display_width,
                                           uint32_t display_height,

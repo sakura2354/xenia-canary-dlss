@@ -389,7 +389,7 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
         if (fsr3_.InitializeFrameGeneration(
                 provider_.GetDevice(), provider_.GetDirectQueue(),
                 &swap_chain_4_raw, new_swap_chain_width, new_swap_chain_height,
-                ffxApiGetSurfaceFormatDX12(kSwapChainFormat))) {
+                D3D12Fsr3::SurfaceFormatForDxgiFormat(uint32_t(kSwapChainFormat)))) {
           paint_context_.swap_chain = swap_chain_4_raw;
           paint_context_.frame_generation_wrapped = true;
           fsr3_.SetFrameGenerationEnabled(true);

@@ -21,6 +21,8 @@ std::atomic<Fsr3GlobalState> g_state{Fsr3GlobalState::kUnknown};
 std::atomic<bool> g_guest_output_enabled{false};
 std::atomic<float> g_sharpness{0.2f};
 std::atomic<bool> g_reset_every_frame{true};
+std::atomic<bool> g_frame_generation_requested{false};
+std::atomic<bool> g_frame_generation_active{false};
 
 std::mutex g_last_refusal_mutex;
 std::string g_last_refusal;
@@ -96,6 +98,22 @@ void SetFsr3Settings(const Fsr3Settings& settings) {
   g_sharpness.store(sharpness, std::memory_order_relaxed);
   g_reset_every_frame.store(settings.reset_every_frame,
                             std::memory_order_relaxed);
+}
+
+bool IsFsr3FrameGenerationEnabled() {
+  return g_frame_generation_requested.load(std::memory_order_relaxed);
+}
+
+void SetFsr3FrameGenerationEnabled(bool enabled) {
+  g_frame_generation_requested.store(enabled, std::memory_order_relaxed);
+}
+
+bool IsFsr3FrameGenerationActive() {
+  return g_frame_generation_active.load(std::memory_order_relaxed);
+}
+
+void SetFsr3FrameGenerationActive(bool active) {
+  g_frame_generation_active.store(active, std::memory_order_relaxed);
 }
 
 }  // namespace ui

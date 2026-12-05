@@ -62,6 +62,14 @@ std::string GetFsr3LastRefusal();
 Fsr3Settings GetFsr3Settings();
 void SetFsr3Settings(const Fsr3Settings& settings);
 
+// Frame generation (frame interpolation). Separate from the upscaler because it
+// replaces the swap chain rather than just adding a pass.
+bool IsFsr3FrameGenerationEnabled();
+void SetFsr3FrameGenerationEnabled(bool enabled);
+// Whether the runtime actually accepted the request and is interpolating.
+bool IsFsr3FrameGenerationActive();
+void SetFsr3FrameGenerationActive(bool active);
+
 }  // namespace ui
 }  // namespace xe
 

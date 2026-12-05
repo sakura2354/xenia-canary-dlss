@@ -17,7 +17,6 @@
 
 #include "xenia/ui/d3d12/d3d12_api.h"
 #include "xenia/ui/fsr3_settings.h"
-
 // AMD FidelityFX Super Resolution 3 integration.
 //
 // FSR3 is exposed by AMD as a runtime DLL (amd_fidelityfx_loader_dx12.dll,
@@ -140,6 +139,10 @@ class D3D12Fsr3 {
 
   // Enables or disables interpolation for the next present.
   bool SetFrameGenerationEnabled(bool enabled);
+
+  // Maps a DXGI format to the FidelityFX surface format enum. Exposed so the
+  // presenter can pass the right value without including the SDK headers.
+  static uint32_t SurfaceFormatForDxgiFormat(uint32_t dxgi_format);
 
   // Set once by the caller when the scene is discontinuous (resolution change,
   // load, cut) so the runtime drops its history.
