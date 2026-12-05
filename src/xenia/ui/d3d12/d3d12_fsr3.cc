@@ -21,6 +21,7 @@
 #include "ffx_framegeneration.h"
 #include "ffx_upscale.h"
 #include "dx12/ffx_api_dx12.h"
+#include "dx12/ffx_api_framegeneration_dx12.h"
 
 namespace xe {
 namespace ui {
@@ -333,6 +334,221 @@ void D3D12Fsr3::ShutdownUpscaling() {
     availability_ = Availability::kScaffoldOnly;
     SetFsr3GlobalState(Fsr3GlobalState::kRuntimeOnly);
   }
+}
+
+bool D3D12Fsr3::InitializeFrameGeneration(ID3D12Device* device,
+                                          ID3D12CommandQueue* game_queue,
+                                          IDXGISwapChain4** swap_chain,
+                                          uint32_t display_width,
+                                          uint32_t display_height,
+                                          uint32_t back_buffer_format) {
+  if (module_ == nullptr || device == nullptr || swap_chain == nullptr ||
+      *swap_chain == nullptr) {
+    return false;
+  }
+  if (frame_generation_context_ != nullptr) {
+    return true;
+  }
+  auto pfn_create =
+      reinterpret_cast<PfnFfxCreateContext>(functions_.create_context);
+  if (pfn_create == nullptr) {
+    return false;
+  }
+
+  ffxCreateBackendDX12Desc backend_desc = {};
+  backend_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+  backend_desc.device = device;
+
+  // The swap chain has to be wrapped first: the runtime intercepts its
+  // Present() and injects interpolated frames.
+  ffxCreateContextDescFrameGenerationSwapChainWrapDX12 wrap_desc = {};
+  wrap_desc.header.type =
+      FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WRAP_DX12;
+  wrap_desc.swapchain = swap_chain;
+  wrap_desc.gameQueue = game_queue;
+
+  ffxContext swap_chain_context = nullptr;
+  ffxReturnCode_t wrap_result =
+      pfn_create(&swap_chain_context, &wrap_desc.header, nullptr);
+  if (wrap_result != FFX_API_RETURN_OK || swap_chain_context == nullptr) {
+    XELOGE("FSR3: Failed to wrap the swap chain for frame generation "
+           "(code {})",
+           uint32_t(wrap_result));
+    return false;
+  }
+
+  ffxCreateContextDescFrameGeneration frame_generation_desc = {};
+  frame_generation_desc.header.type =
+      FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
+  frame_generation_desc.flags = 0;
+  frame_generation_desc.displaySize.width = display_width;
+  frame_generation_desc.displaySize.height = display_height;
+  frame_generation_desc.maxRenderSize.width = display_width;
+  frame_generation_desc.maxRenderSize.height = display_height;
+  frame_generation_desc.backBufferFormat = back_buffer_format;
+
+  ffxCreateContextDescFrameGenerationVersion version_desc = {};
+  version_desc.header.type =
+      FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
+  version_desc.version = FFX_FRAMEGENERATION_VERSION;
+  version_desc.header.pNext = &backend_desc.header;
+  frame_generation_desc.header.pNext = &version_desc.header;
+
+  ffxContext frame_generation_context = nullptr;
+  ffxReturnCode_t result = pfn_create(
+      &frame_generation_context, &frame_generation_desc.header, nullptr);
+  if (result != FFX_API_RETURN_OK || frame_generation_context == nullptr) {
+    XELOGE("FSR3: Failed to create the frame generation context (code {})",
+           uint32_t(result));
+    auto pfn_destroy =
+        reinterpret_cast<PfnFfxDestroyContext>(functions_.destroy_context);
+    if (pfn_destroy != nullptr) {
+      pfn_destroy(&swap_chain_context, nullptr);
+    }
+    return false;
+  }
+
+  frame_generation_context_ = frame_generation_context;
+  frame_generation_swap_chain_ = *swap_chain;
+  frame_generation_device_ = device;
+  frame_generation_queue_ = game_queue;
+  frame_generation_frame_id_ = 0;
+  frame_generation_enabled_ = false;
+  XELOGI("FSR3: Frame generation context created");
+  return true;
+}
+
+void D3D12Fsr3::ShutdownFrameGeneration() {
+  if (frame_generation_context_ == nullptr) {
+    return;
+  }
+  if (frame_generation_enabled_) {
+    SetFrameGenerationEnabled(false);
+  }
+  auto pfn_destroy =
+      reinterpret_cast<PfnFfxDestroyContext>(functions_.destroy_context);
+  if (pfn_destroy != nullptr) {
+    pfn_destroy(&frame_generation_context_, nullptr);
+  }
+  frame_generation_context_ = nullptr;
+  frame_generation_swap_chain_ = nullptr;
+  frame_generation_device_ = nullptr;
+  frame_generation_queue_ = nullptr;
+  frame_generation_enabled_ = false;
+  XELOGI("FSR3: Frame generation context released");
+}
+
+bool D3D12Fsr3::SetFrameGenerationEnabled(bool enabled) {
+  if (frame_generation_context_ == nullptr) {
+    return false;
+  }
+  auto pfn_configure =
+      reinterpret_cast<PfnFfxConfigure>(functions_.configure);
+  if (pfn_configure == nullptr) {
+    return false;
+  }
+  ffxConfigureDescFrameGeneration configure_desc = {};
+  configure_desc.header.type =
+      FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+  configure_desc.swapChain = frame_generation_swap_chain_;
+  configure_desc.presentCallback = nullptr;
+  configure_desc.presentCallbackUserContext = nullptr;
+  // No callback: the application drives the dispatch itself, which is what
+  // xenia needs because its Present() happens on the paint thread.
+  configure_desc.frameGenerationCallback = nullptr;
+  configure_desc.frameGenerationCallbackUserContext = nullptr;
+  configure_desc.frameGenerationEnabled = enabled;
+  configure_desc.allowAsyncWorkloads = false;
+  configure_desc.HUDLessColor = {};
+  configure_desc.flags = 0;
+  configure_desc.onlyPresentGenerated = false;
+  configure_desc.generationRect.left = 0;
+  configure_desc.generationRect.top = 0;
+  configure_desc.generationRect.width = 0;
+  configure_desc.generationRect.height = 0;
+  configure_desc.frameID = frame_generation_frame_id_;
+
+  ffxReturnCode_t result =
+      pfn_configure(&frame_generation_context_, &configure_desc.header);
+  if (result != FFX_API_RETURN_OK) {
+    XELOGE("FSR3: Failed to {} frame generation (code {})",
+           enabled ? "enable" : "disable", uint32_t(result));
+    return false;
+  }
+  frame_generation_enabled_ = enabled;
+  return true;
+}
+
+bool D3D12Fsr3::DispatchFrameGenerationPrepare(
+    ID3D12GraphicsCommandList* command_list, ID3D12Resource* depth,
+    ID3D12Resource* motion_vectors, uint32_t render_width,
+    uint32_t render_height, float jitter_x, float jitter_y,
+    float frame_time_ms, uint64_t frame_id, bool reset) {
+  if (frame_generation_context_ == nullptr || command_list == nullptr) {
+    return false;
+  }
+  auto pfn_dispatch =
+      reinterpret_cast<PfnFfxDispatch>(functions_.dispatch);
+  if (pfn_dispatch == nullptr) {
+    return false;
+  }
+  if (depth == nullptr) {
+    depth = GetDummyDepth(command_list, render_width, render_height);
+  }
+  if (motion_vectors == nullptr) {
+    motion_vectors =
+        GetDummyMotionVectors(command_list, render_width, render_height);
+  }
+  if (depth == nullptr || motion_vectors == nullptr) {
+    return false;
+  }
+
+  ffxDispatchDescFrameGenerationPrepareV2 prepare_desc = {};
+  prepare_desc.header.type =
+      FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;
+  prepare_desc.frameID = frame_id;
+  prepare_desc.flags = 0;
+  prepare_desc.commandList = command_list;
+  prepare_desc.renderSize.width = render_width;
+  prepare_desc.renderSize.height = render_height;
+  prepare_desc.jitterOffset.x = jitter_x;
+  prepare_desc.jitterOffset.y = jitter_y;
+  prepare_desc.motionVectorScale.x = float(render_width);
+  prepare_desc.motionVectorScale.y = float(render_height);
+  prepare_desc.frameTimeDelta = frame_time_ms;
+  prepare_desc.reset = reset;
+  // No camera matrices reach this stage; the same neutral values as the
+  // upscaler keep the heuristics from misbehaving.
+  prepare_desc.cameraNear = 0.1f;
+  prepare_desc.cameraFar = 1000.0f;
+  prepare_desc.cameraFovAngleVertical = 0.785398163f;
+  prepare_desc.viewSpaceToMetersFactor = 1.0f;
+  prepare_desc.depth =
+      ffxApiGetResourceDX12(depth, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+  prepare_desc.motionVectors = ffxApiGetResourceDX12(
+      motion_vectors, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+  prepare_desc.cameraPosition[0] = 0.0f;
+  prepare_desc.cameraPosition[1] = 0.0f;
+  prepare_desc.cameraPosition[2] = 0.0f;
+  prepare_desc.cameraUp[0] = 0.0f;
+  prepare_desc.cameraUp[1] = 1.0f;
+  prepare_desc.cameraUp[2] = 0.0f;
+  prepare_desc.cameraRight[0] = 1.0f;
+  prepare_desc.cameraRight[1] = 0.0f;
+  prepare_desc.cameraRight[2] = 0.0f;
+  prepare_desc.cameraForward[0] = 0.0f;
+  prepare_desc.cameraForward[1] = 0.0f;
+  prepare_desc.cameraForward[2] = 1.0f;
+
+  ffxReturnCode_t result =
+      pfn_dispatch(&frame_generation_context_, &prepare_desc.header);
+  if (result != FFX_API_RETURN_OK) {
+    XELOGE("FSR3: Frame generation prepare failed (code {})",
+           uint32_t(result));
+    return false;
+  }
+  frame_generation_frame_id_ = frame_id + 1;
+  return true;
 }
 
 bool D3D12Fsr3::DispatchUpscale(

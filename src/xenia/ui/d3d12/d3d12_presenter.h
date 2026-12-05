@@ -282,6 +282,9 @@ class D3D12Presenter final : public Presenter {
     uint32_t swap_chain_width = 0;
     uint32_t swap_chain_height = 0;
     bool swap_chain_allows_tearing = false;
+    // IDXGISwapChain3 rather than 4 because frame generation wrapping needs the
+    // 4 interface, which is obtained on demand - keeping 3 means the non-FS
+    // path (the vast majority) is unchanged.
     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kSwapChainBufferCount>
         swap_chain_buffers;

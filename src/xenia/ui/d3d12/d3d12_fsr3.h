@@ -115,6 +115,32 @@ class D3D12Fsr3 {
   // Releases the helper textures (device loss, resolution change, shutdown).
   void ResetAuxiliaryTextures();
 
+  // Frame generation. Unlike the upscaler this replaces the swap chain: the
+  // runtime wraps it with an IDXGISwapChain4 whose Present() interpolates
+  // frames. swap_chain is replaced in place; the caller keeps using it.
+  bool InitializeFrameGeneration(ID3D12Device* device,
+                                 ID3D12CommandQueue* game_queue,
+                                 IDXGISwapChain4** swap_chain,
+                                 uint32_t display_width,
+                                 uint32_t display_height,
+                                 uint32_t back_buffer_format);
+  void ShutdownFrameGeneration();
+  bool is_frame_generation_ready() const {
+    return frame_generation_context_ != nullptr;
+  }
+
+  // Records the per-frame prepare work (motion vectors, depth, camera) used by
+  // the interpolator. Must be called every frame while FG is enabled, with a
+  // frameID that increments by exactly one.
+  bool DispatchFrameGenerationPrepare(
+      ID3D12GraphicsCommandList* command_list, ID3D12Resource* depth,
+      ID3D12Resource* motion_vectors, uint32_t render_width,
+      uint32_t render_height, float jitter_x, float jitter_y,
+      float frame_time_ms, uint64_t frame_id, bool reset);
+
+  // Enables or disables interpolation for the next present.
+  bool SetFrameGenerationEnabled(bool enabled);
+
   // Set once by the caller when the scene is discontinuous (resolution change,
   // load, cut) so the runtime drops its history.
   void SetResetPending() { upscale_reset_pending_ = true; }
@@ -148,6 +174,14 @@ class D3D12Fsr3 {
   Microsoft::WRL::ComPtr<ID3D12Resource> dummy_motion_vectors_;
   uint32_t dummy_motion_vectors_width_ = 0;
   uint32_t dummy_motion_vectors_height_ = 0;
+
+  // Frame generation context (ffxContext) and the wrapped swap chain.
+  void* frame_generation_context_ = nullptr;
+  IDXGISwapChain4* frame_generation_swap_chain_ = nullptr;
+  ID3D12Device* frame_generation_device_ = nullptr;
+  ID3D12CommandQueue* frame_generation_queue_ = nullptr;
+  uint64_t frame_generation_frame_id_ = 0;
+  bool frame_generation_enabled_ = false;
 
   // ffxFunctions as declared by ffx_api_loader.h, kept as a raw struct here so
   // that this header stays free of the SDK headers.
