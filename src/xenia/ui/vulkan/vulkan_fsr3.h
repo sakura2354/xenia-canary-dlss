@@ -85,6 +85,28 @@ class VulkanFsr3 {
 
   void SetResetPending() { upscale_reset_pending_ = true; }
 
+  // Frame generation. Vulkan does it by replacing the swap chain with the
+  // runtime's own, which then intercepts present and injects interpolated
+  // frames. create_info describes the swap chain Xenia wanted; on success
+  // *swap_chain is replaced.
+  bool InitializeFrameGeneration(
+      VkDevice vulkan_device, VkPhysicalDevice physical_device,
+      PFN_vkGetDeviceProcAddr device_proc_addr, VkSwapchainKHR* swap_chain,
+      const void* swap_chain_create_info, VkQueue game_queue,
+      uint32_t game_queue_family, VkQueue present_queue,
+      uint32_t present_queue_family);
+  void ShutdownFrameGeneration();
+  bool is_frame_generation_ready() const {
+    return frame_generation_context_ != nullptr;
+  }
+  bool SetFrameGenerationEnabled(bool enabled);
+  bool DispatchFrameGenerationPrepare(VkCommandBuffer command_buffer,
+                                      VkImage depth, VkImage motion_vectors,
+                                      uint32_t render_width,
+                                      uint32_t render_height, float jitter_x,
+                                      float jitter_y, float frame_time_ms,
+                                      uint64_t frame_id, bool reset);
+
  private:
   bool ResolveEntryPoints();
 
@@ -101,6 +123,13 @@ class VulkanFsr3 {
   uint32_t upscale_max_upscale_width_ = 0;
   uint32_t upscale_max_upscale_height_ = 0;
   bool upscale_reset_pending_ = true;
+
+  // Frame generation context and the swap chain it owns.
+  void* frame_generation_context_ = nullptr;
+  void* frame_generation_swap_chain_context_ = nullptr;
+  VkSwapchainKHR* frame_generation_swap_chain_ = nullptr;
+  uint64_t frame_generation_frame_id_ = 0;
+  bool frame_generation_enabled_ = false;
 
   Availability availability_ = Availability::kUnavailable;
 

@@ -18,7 +18,9 @@
 // vk/ffx_api_vk.h, which pulls in <vulkan/vulkan.h> itself.
 #include "ffx_api.h"
 #include "ffx_upscale.h"
+#include "ffx_framegeneration.h"
 #include "vk/ffx_api_vk.h"
+#include "vk/ffx_api_framegeneration_vk.h"
 
 #if !XE_PLATFORM_WIN32
 
@@ -38,6 +40,18 @@ bool VulkanFsr3::InitializeUpscaling(VkDevice, VkPhysicalDevice,
   return false;
 }
 void VulkanFsr3::ShutdownUpscaling() {}
+bool VulkanFsr3::InitializeFrameGeneration(
+    VkDevice, VkPhysicalDevice, PFN_vkGetDeviceProcAddr, VkSwapchainKHR*,
+    const void*, VkQueue, uint32_t, VkQueue, uint32_t) {
+  return false;
+}
+void VulkanFsr3::ShutdownFrameGeneration() {}
+bool VulkanFsr3::SetFrameGenerationEnabled(bool) { return false; }
+bool VulkanFsr3::DispatchFrameGenerationPrepare(
+    VkCommandBuffer, VkImage, VkImage, uint32_t, uint32_t, float, float, float,
+    uint64_t, bool) {
+  return false;
+}
 bool VulkanFsr3::DispatchUpscale(VkCommandBuffer, VkImage, VkImage, VkImage,
                                  VkImage, uint32_t, uint32_t, uint32_t,
                                  uint32_t, float, float, float, bool) {
@@ -219,6 +233,236 @@ void VulkanFsr3::ShutdownUpscaling() {
     availability_ = Availability::kRuntimeLoaded;
   }
   g_vk_fsr3_active.store(false, std::memory_order_relaxed);
+}
+
+bool VulkanFsr3::InitializeFrameGeneration(
+    VkDevice vulkan_device, VkPhysicalDevice physical_device,
+    PFN_vkGetDeviceProcAddr device_proc_addr, VkSwapchainKHR* swap_chain,
+    const void* swap_chain_create_info, VkQueue game_queue,
+    uint32_t game_queue_family, VkQueue present_queue,
+    uint32_t present_queue_family) {
+  if (module_ == nullptr || swap_chain == nullptr ||
+      swap_chain_create_info == nullptr) {
+    return false;
+  }
+  if (frame_generation_context_ != nullptr) {
+    return true;
+  }
+  auto pfn_create =
+      reinterpret_cast<PfnFfxCreateContext>(functions_.create_context);
+  if (pfn_create == nullptr) {
+    return false;
+  }
+
+  ffxCreateBackendVKDesc backend_desc = {};
+  backend_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
+  backend_desc.deviceContext.vkDevice = vulkan_device;
+  backend_desc.deviceContext.vkPhysicalDevice = physical_device;
+  backend_desc.deviceContext.vkDeviceProcAddr = device_proc_addr;
+
+  ffxCreateContextDescFrameGenerationSwapChainVK swap_chain_desc = {};
+  swap_chain_desc.header.type =
+      FFX_API_CREATE_CONTEXT_DESC_TYPE_FGSWAPCHAIN_VK;
+  swap_chain_desc.physicalDevice = physical_device;
+  swap_chain_desc.device = vulkan_device;
+  swap_chain_desc.swapchain = swap_chain;
+  swap_chain_desc.allocator = nullptr;
+  swap_chain_desc.createInfo =
+      *static_cast<const VkSwapchainCreateInfoKHR*>(swap_chain_create_info);
+  swap_chain_desc.gameQueue.queue = game_queue;
+  swap_chain_desc.gameQueue.familyIndex = game_queue_family;
+  swap_chain_desc.gameQueue.submitFunc = nullptr;
+  // Xenia has a single graphics/present queue, so the runtime gets the same one
+  // for the roles it needs. It creates its own async compute queue internally
+  // when supported.
+  swap_chain_desc.asyncComputeQueue = swap_chain_desc.gameQueue;
+  swap_chain_desc.presentQueue.queue = present_queue;
+  swap_chain_desc.presentQueue.familyIndex = present_queue_family;
+  swap_chain_desc.presentQueue.submitFunc = nullptr;
+  swap_chain_desc.imageAcquireQueue = swap_chain_desc.presentQueue;
+
+  ffxCreateContextDescFrameGenerationSwapChainVersionVK version_desc = {};
+  version_desc.header.type =
+      FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_VERSION_VK;
+  version_desc.version = FFX_FRAMEGENERATION_SWAPCHAIN_VK_VERSION;
+  version_desc.header.pNext = &backend_desc.header;
+  swap_chain_desc.header.pNext = &version_desc.header;
+
+  ffxContext swap_chain_context = nullptr;
+  ffxReturnCode_t wrap_result =
+      pfn_create(&swap_chain_context, &swap_chain_desc.header, nullptr);
+  if (wrap_result != FFX_API_RETURN_OK || swap_chain_context == nullptr) {
+    XELOGE("FSR3 (Vulkan): Failed to replace the swap chain for frame "
+           "generation (code {})",
+           uint32_t(wrap_result));
+    return false;
+  }
+
+  // The frame generation context itself. Its size comes from the swap chain we
+  // just created.
+  ffxCreateContextDescFrameGeneration frame_generation_desc = {};
+  frame_generation_desc.header.type =
+      FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
+  frame_generation_desc.flags = 0;
+  frame_generation_desc.displaySize.width =
+      swap_chain_desc.createInfo.imageExtent.width;
+  frame_generation_desc.displaySize.height =
+      swap_chain_desc.createInfo.imageExtent.height;
+  frame_generation_desc.maxRenderSize = frame_generation_desc.displaySize;
+  frame_generation_desc.backBufferFormat =
+      ffxApiGetSurfaceFormatVK(swap_chain_desc.createInfo.imageFormat);
+
+  ffxCreateContextDescFrameGenerationVersion frame_generation_version = {};
+  frame_generation_version.header.type =
+      FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
+  frame_generation_version.version = FFX_FRAMEGENERATION_VERSION;
+  frame_generation_version.header.pNext = &backend_desc.header;
+  frame_generation_desc.header.pNext = &frame_generation_version.header;
+
+  ffxContext frame_generation_context = nullptr;
+  ffxReturnCode_t result = pfn_create(
+      &frame_generation_context, &frame_generation_desc.header, nullptr);
+  if (result != FFX_API_RETURN_OK || frame_generation_context == nullptr) {
+    XELOGE("FSR3 (Vulkan): Failed to create the frame generation context "
+           "(code {})",
+           uint32_t(result));
+    auto pfn_destroy =
+        reinterpret_cast<PfnFfxDestroyContext>(functions_.destroy_context);
+    if (pfn_destroy != nullptr) {
+      pfn_destroy(&swap_chain_context, nullptr);
+    }
+    return false;
+  }
+
+  frame_generation_context_ = frame_generation_context;
+  frame_generation_swap_chain_context_ = swap_chain_context;
+  frame_generation_swap_chain_ = swap_chain;
+  frame_generation_frame_id_ = 0;
+  frame_generation_enabled_ = false;
+  XELOGI("FSR3 (Vulkan): Frame generation context created");
+  return true;
+}
+
+void VulkanFsr3::ShutdownFrameGeneration() {
+  if (frame_generation_context_ == nullptr) {
+    return;
+  }
+  if (frame_generation_enabled_) {
+    SetFrameGenerationEnabled(false);
+  }
+  auto pfn_destroy =
+      reinterpret_cast<PfnFfxDestroyContext>(functions_.destroy_context);
+  if (pfn_destroy != nullptr) {
+    pfn_destroy(&frame_generation_context_, nullptr);
+    if (frame_generation_swap_chain_context_ != nullptr) {
+      pfn_destroy(&frame_generation_swap_chain_context_, nullptr);
+    }
+  }
+  frame_generation_context_ = nullptr;
+  frame_generation_swap_chain_context_ = nullptr;
+  frame_generation_swap_chain_ = nullptr;
+  frame_generation_enabled_ = false;
+  XELOGI("FSR3 (Vulkan): Frame generation context released");
+}
+
+bool VulkanFsr3::SetFrameGenerationEnabled(bool enabled) {
+  if (frame_generation_context_ == nullptr ||
+      frame_generation_swap_chain_ == nullptr) {
+    return false;
+  }
+  auto pfn_configure =
+      reinterpret_cast<PfnFfxConfigure>(functions_.configure);
+  if (pfn_configure == nullptr) {
+    return false;
+  }
+  ffxConfigureDescFrameGeneration configure_desc = {};
+  configure_desc.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+  configure_desc.swapChain = *frame_generation_swap_chain_;
+  configure_desc.presentCallback = nullptr;
+  configure_desc.presentCallbackUserContext = nullptr;
+  configure_desc.frameGenerationCallback = nullptr;
+  configure_desc.frameGenerationCallbackUserContext = nullptr;
+  configure_desc.frameGenerationEnabled = enabled;
+  configure_desc.allowAsyncWorkloads = false;
+  configure_desc.HUDLessColor = {};
+  configure_desc.flags = 0;
+  configure_desc.onlyPresentGenerated = false;
+  configure_desc.generationRect.left = 0;
+  configure_desc.generationRect.top = 0;
+  configure_desc.generationRect.width = 0;
+  configure_desc.generationRect.height = 0;
+  configure_desc.frameID = frame_generation_frame_id_;
+
+  ffxReturnCode_t result =
+      pfn_configure(&frame_generation_context_, &configure_desc.header);
+  if (result != FFX_API_RETURN_OK) {
+    XELOGE("FSR3 (Vulkan): Failed to {} frame generation (code {})",
+           enabled ? "enable" : "disable", uint32_t(result));
+    return false;
+  }
+  frame_generation_enabled_ = enabled;
+  return true;
+}
+
+bool VulkanFsr3::DispatchFrameGenerationPrepare(
+    VkCommandBuffer command_buffer, VkImage depth, VkImage motion_vectors,
+    uint32_t render_width, uint32_t render_height, float jitter_x,
+    float jitter_y, float frame_time_ms, uint64_t frame_id, bool reset) {
+  if (frame_generation_context_ == nullptr ||
+      command_buffer == VK_NULL_HANDLE) {
+    return false;
+  }
+  auto pfn_dispatch =
+      reinterpret_cast<PfnFfxDispatch>(functions_.dispatch);
+  if (pfn_dispatch == nullptr) {
+    return false;
+  }
+
+  ffxDispatchDescFrameGenerationPrepareV2 prepare_desc = {};
+  prepare_desc.header.type =
+      FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;
+  prepare_desc.frameID = frame_id;
+  prepare_desc.flags = 0;
+  prepare_desc.commandList = command_buffer;
+  prepare_desc.renderSize.width = render_width;
+  prepare_desc.renderSize.height = render_height;
+  prepare_desc.jitterOffset.x = jitter_x;
+  prepare_desc.jitterOffset.y = jitter_y;
+  prepare_desc.motionVectorScale.x = float(render_width);
+  prepare_desc.motionVectorScale.y = float(render_height);
+  prepare_desc.frameTimeDelta = frame_time_ms;
+  prepare_desc.reset = reset;
+  prepare_desc.cameraNear = 0.1f;
+  prepare_desc.cameraFar = 1000.0f;
+  prepare_desc.cameraFovAngleVertical = 0.785398163f;
+  prepare_desc.viewSpaceToMetersFactor = 1.0f;
+  prepare_desc.depth.resource = reinterpret_cast<void*>(depth);
+  prepare_desc.depth.state = FFX_API_RESOURCE_STATE_COMPUTE_READ;
+  prepare_desc.motionVectors.resource =
+      reinterpret_cast<void*>(motion_vectors);
+  prepare_desc.motionVectors.state = FFX_API_RESOURCE_STATE_COMPUTE_READ;
+  prepare_desc.cameraPosition[0] = 0.0f;
+  prepare_desc.cameraPosition[1] = 0.0f;
+  prepare_desc.cameraPosition[2] = 0.0f;
+  prepare_desc.cameraUp[0] = 0.0f;
+  prepare_desc.cameraUp[1] = 1.0f;
+  prepare_desc.cameraUp[2] = 0.0f;
+  prepare_desc.cameraRight[0] = 1.0f;
+  prepare_desc.cameraRight[1] = 0.0f;
+  prepare_desc.cameraRight[2] = 0.0f;
+  prepare_desc.cameraForward[0] = 0.0f;
+  prepare_desc.cameraForward[1] = 0.0f;
+  prepare_desc.cameraForward[2] = 1.0f;
+
+  ffxReturnCode_t result =
+      pfn_dispatch(&frame_generation_context_, &prepare_desc.header);
+  if (result != FFX_API_RETURN_OK) {
+    XELOGE("FSR3 (Vulkan): Frame generation prepare failed (code {})",
+           uint32_t(result));
+    return false;
+  }
+  frame_generation_frame_id_ = frame_id + 1;
+  return true;
 }
 
 bool VulkanFsr3::DispatchUpscale(
