@@ -1795,6 +1795,27 @@ void EmulatorWindow::Fsr3ConfigDialog::OnDraw(ImGuiIO& io) {
   }
   ImGui::EndDisabled();
 
+  ImGui::Spacing();
+  ImGui::Separator();
+  ImGui::TextUnformatted("Frame generation");
+  ImGui::BeginDisabled(!available);
+  bool frame_generation = ui::IsFsr3FrameGenerationEnabled();
+  if (ImGui::Checkbox("Generate interpolated frames", &frame_generation)) {
+    ui::SetFsr3FrameGenerationEnabled(frame_generation);
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip(
+        "Interpolation needs motion vectors describing what moved where. "
+        "Xenia supplies none, so generated frames are a best-effort blend and "
+        "will look wrong on anything moving relative to the camera.");
+  }
+  if (frame_generation && !ui::IsFsr3FrameGenerationActive()) {
+    ImGui::TextWrapped(
+        "Requested, but not running. Takes effect when the presentation "
+        "surface is recreated (resize the window or toggle fullscreen).");
+  }
+
   ImGui::End();
   if (!dialog_open) {
     Close();
