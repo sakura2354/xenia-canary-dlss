@@ -1298,6 +1298,16 @@ VkSwapchainKHR VulkanPresenter::PaintContext::PrepareForSwapchainRetirement() {
   }
   swapchain_image_present_semaphores.clear();
   swapchain_images.clear();
+  // The FSR3 destination is tied to the swapchain size and format.
+  dfn.vkDestroyImageView(device, fsr3_output_view, nullptr);
+  fsr3_output_view = VK_NULL_HANDLE;
+  dfn.vkFreeMemory(device, fsr3_output_memory, nullptr);
+  fsr3_output_memory = VK_NULL_HANDLE;
+  dfn.vkDestroyImage(device, fsr3_output_image, nullptr);
+  fsr3_output_image = VK_NULL_HANDLE;
+  fsr3_output_width = 0;
+  fsr3_output_height = 0;
+  fsr3_output_layout = VK_IMAGE_LAYOUT_UNDEFINED;
   swapchain_extent.width = 0;
   swapchain_extent.height = 0;
   // The old swapchain must be destroyed externally.
@@ -2231,6 +2241,7 @@ void VulkanPresenter::DestroyFsr3OutputImage() {
                              paint_context_.fsr3_output_image);
   paint_context_.fsr3_output_width = 0;
   paint_context_.fsr3_output_height = 0;
+  paint_context_.fsr3_output_layout = VK_IMAGE_LAYOUT_UNDEFINED;
   fsr3_.SetResetPending();
 }
 
@@ -2330,6 +2341,7 @@ bool VulkanPresenter::TryRunFsr3Upscale(
 
     paint_context_.fsr3_output_width = upscale_width;
     paint_context_.fsr3_output_height = upscale_height;
+    paint_context_.fsr3_output_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     // Point the dedicated descriptor set at the new image.
     VkDescriptorImageInfo output_descriptor_image_info = {};
@@ -2386,7 +2398,7 @@ bool VulkanPresenter::TryRunFsr3Upscale(
     output_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     output_barrier.srcAccessMask = 0;
     output_barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    output_barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    output_barrier.oldLayout = paint_context_.fsr3_output_layout;
     output_barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
     output_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     output_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -2447,6 +2459,8 @@ bool VulkanPresenter::TryRunFsr3Upscale(
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
                              nullptr, 0, nullptr, 1, &barrier);
+    paint_context_.fsr3_output_layout =
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
   return dispatched;
 }

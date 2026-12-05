@@ -456,6 +456,9 @@ class VulkanPresenter final : public Presenter {
     VkImageView fsr3_output_view = VK_NULL_HANDLE;
     uint32_t fsr3_output_width = 0;
     uint32_t fsr3_output_height = 0;
+    // Layout the upscaled image is currently in. Newly created images start
+    // UNDEFINED; tracking it explicitly keeps the barriers valid.
+    VkImageLayout fsr3_output_layout = VK_IMAGE_LAYOUT_UNDEFINED;
   };
 
   explicit VulkanPresenter(HostGpuLossCallback host_gpu_loss_callback,
