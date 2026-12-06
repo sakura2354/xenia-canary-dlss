@@ -378,7 +378,8 @@ class VulkanPresenter final : public Presenter {
         uint32_t height, VkSwapchainKHR old_swapchain,
         uint32_t& present_queue_family_out, VkFormat& image_format_out,
         VkExtent2D& image_extent_out, bool& is_fifo_out,
-        bool& ui_surface_unusable_out);
+        bool& ui_surface_unusable_out,
+        VkSwapchainCreateInfoKHR* swapchain_create_info_out = nullptr);
 
     // Destroys the swapchain and its derivatives, nulls `swapchain` and returns
     // the original swapchain object, if it existed, for use as oldSwapchain if
@@ -459,6 +460,11 @@ class VulkanPresenter final : public Presenter {
     // Layout the upscaled image is currently in. Newly created images start
     // UNDEFINED; tracking it explicitly keeps the barriers valid.
     VkImageLayout fsr3_output_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    // Whether the swap chain is owned by the frame generation runtime. When it
+    // is, present goes through the runtime's replacement functions and the
+    // chain must be torn down through the runtime as well.
+    bool frame_generation_wrapped = false;
   };
 
   explicit VulkanPresenter(HostGpuLossCallback host_gpu_loss_callback,

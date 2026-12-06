@@ -539,11 +539,41 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
     VkSwapchainKHR old_swapchain =
         paint_context_.PrepareForSwapchainRetirement();
     bool surface_unusable;
+    VkSwapchainCreateInfoKHR requested_create_info = {};
     paint_context_.swapchain = PaintContext::CreateSwapchainForVulkanSurface(
         vulkan_device_, paint_context_.vulkan_surface, new_surface_width,
         new_surface_height, old_swapchain, paint_context_.present_queue_family,
         new_swapchain_format, paint_context_.swapchain_extent,
-        paint_context_.swapchain_is_fifo, surface_unusable);
+        paint_context_.swapchain_is_fifo, surface_unusable,
+        &requested_create_info);
+    // Frame generation replaces the swap chain with the runtime's own, so it has
+    // to happen right after creation, before any image is acquired from it.
+    if (paint_context_.swapchain != VK_NULL_HANDLE &&
+        IsFsr3FrameGenerationEnabled() && fsr3_.is_runtime_loaded() &&
+        paint_context_.present_queue_family != UINT32_MAX) {
+      const VulkanDevice::Queue::Acquisition game_queue_acquisition =
+          vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
+      VkSwapchainKHR swap_chain = paint_context_.swapchain;
+      if (fsr3_.InitializeFrameGeneration(
+              vulkan_device_->device(), vulkan_device_->physical_device(),
+              reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+                  vulkan_device_->vulkan_instance()
+                      ->functions()
+                      .vkGetInstanceProcAddr(
+                          vulkan_device_->vulkan_instance()->instance(),
+                          "vkGetDeviceProcAddr")),
+              &swap_chain, &requested_create_info,
+              game_queue_acquisition.queue(),
+              paint_context_.present_queue_family,
+              game_queue_acquisition.queue(),
+              paint_context_.present_queue_family)) {
+        paint_context_.swapchain = swap_chain;
+        paint_context_.frame_generation_wrapped = true;
+        fsr3_.SetFrameGenerationEnabled(true);
+        SetFsr3FrameGenerationActive(true);
+        XELOGI("VulkanPresenter: Frame generation is active");
+      }
+    }
     // Destroy the old swapchain that may be retired now.
     if (old_swapchain != VK_NULL_HANDLE) {
       dfn.vkDestroySwapchainKHR(device, old_swapchain, nullptr);
@@ -914,7 +944,8 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
     uint32_t height, VkSwapchainKHR old_swapchain,
     uint32_t& present_queue_family_out, VkFormat& image_format_out,
     VkExtent2D& image_extent_out, bool& is_fifo_out,
-    bool& ui_surface_unusable_out) {
+    bool& ui_surface_unusable_out,
+    VkSwapchainCreateInfoKHR* swapchain_create_info_out) {
   ui_surface_unusable_out = false;
 
   const VulkanInstance::Functions& ifn =
@@ -1251,6 +1282,9 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
   }
   swapchain_create_info.clipped = VK_TRUE;
   swapchain_create_info.oldSwapchain = old_swapchain;
+  if (swapchain_create_info_out != nullptr) {
+    *swapchain_create_info_out = swapchain_create_info;
+  }
   VkSwapchainKHR swapchain;
   if (dfn.vkCreateSwapchainKHR(device, &swapchain_create_info, nullptr,
                                &swapchain) != VK_SUCCESS) {
