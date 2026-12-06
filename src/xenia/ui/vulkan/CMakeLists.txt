@@ -8,6 +8,7 @@ target_include_directories(xenia-ui-vulkan PRIVATE
   # AMD FidelityFX (FSR3) ABI headers; the runtime itself is loaded dynamically.
   ${PROJECT_SOURCE_DIR}/third_party/FidelityFX-SDK/api/include
   ${PROJECT_SOURCE_DIR}/third_party/FidelityFX-SDK/upscalers/include
+  ${PROJECT_SOURCE_DIR}/third_party/FidelityFX-SDK/framegeneration/include
 )
 target_link_libraries(xenia-ui-vulkan PUBLIC xenia-base xenia-ui)
 xe_target_defaults(xenia-ui-vulkan)
